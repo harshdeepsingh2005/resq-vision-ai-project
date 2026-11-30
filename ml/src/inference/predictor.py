@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from ml.src.datasets.flood_dataset import DEFAULT_MEAN, DEFAULT_STD, preprocess_image
+from ml.src.datasets.flood_dataset import DEFAULT_MEAN, DEFAULT_STD, load_image_tensor
 from ml.src.models.unet import UNet
 
 MODEL_NAME = "unet_flood_baseline"
@@ -60,8 +60,9 @@ class FloodSegmentationPredictor:
         t0 = time.perf_counter()
         with Image.open(image_path) as img:
             orig_w, orig_h = img.size
-            tensor = preprocess_image(img, image_size=self.image_size, modality=self.modality).unsqueeze(0).to(self.device)
             base_rgba = img.convert("RGBA")
+        modality = "sar_dual_pol" if image_path.suffix.lower() in {".tif", ".tiff"} else self.modality
+        tensor = load_image_tensor(image_path, image_size=self.image_size, modality=modality).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
             logits = self.model(tensor)

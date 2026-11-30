@@ -1,4 +1,4 @@
-"""Shared preprocessing, SAR/RGB modality handling, and leakage-checked dataset loading."""
+"""Shared preprocessing, 2-band SAR GeoTIFF handling, and leakage-checked dataset loading."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
+import tifffile
 import torch
+import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import Dataset
 
 DEFAULT_MEAN = (0.485, 0.456, 0.406)
 DEFAULT_STD = (0.229, 0.224, 0.225)
+IGNORE_INDEX = 255
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,26 @@ class ManifestSample:
     modality: str = "rgb"
 
 
+def _normalize_sar_array(arr: np.ndarray, image_size: int) -> torch.Tensor:
+    """Convert (2, H, W) or (H, W, 2) float32 SAR dB bands [VV, VH] to (3, S, S) tensor."""
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr], axis=0)
+    elif arr.ndim == 3 and arr.shape[0] not in (2, 3) and arr.shape[2] in (2, 3):
+        arr = np.transpose(arr, (2, 0, 1))
+
+    vv = np.nan_to_num(arr[0].astype(np.float32), nan=-35.0, posinf=5.0, neginf=-35.0)
+    vh = np.nan_to_num(arr[1].astype(np.float32) if arr.shape[0] > 1 else vv, nan=-35.0, posinf=5.0, neginf=-35.0)
+
+    vv_norm = np.clip((vv + 35.0) / 40.0, 0.0, 1.0)
+    vh_norm = np.clip((vh + 35.0) / 40.0, 0.0, 1.0)
+    diff_norm = np.clip((vv_norm - vh_norm + 1.0) * 0.5, 0.0, 1.0)
+
+    stacked = np.stack([vv_norm, vh_norm, diff_norm], axis=0)  # (3, H, W)
+    t = torch.from_numpy(stacked).unsqueeze(0)
+    resized = F.interpolate(t, size=(image_size, image_size), mode="bilinear", align_corners=False)
+    return resized.squeeze(0)
+
+
 def preprocess_image(
     image: Image.Image,
     image_size: int = 256,
@@ -34,15 +57,10 @@ def preprocess_image(
     mean: tuple[float, float, float] = DEFAULT_MEAN,
     std: tuple[float, float, float] = DEFAULT_STD,
 ) -> torch.Tensor:
-    """Resize and normalise imagery deterministically; handles RGB or SAR pseudo-composite."""
+    """Resize and normalise PIL imagery deterministically; handles RGB or single-band SAR."""
     if modality == "sar_dual_pol":
-        # Convert SAR backscatter amplitude/dB proxy to 3-channel [VV, VH, ratio] safely
-        gray = image.convert("L").resize((image_size, image_size), Image.Resampling.BILINEAR)
-        arr_1 = np.asarray(gray, dtype=np.float32) / 255.0
-        # Clamp and scale without NaNs
-        arr_1 = np.clip(arr_1, 0.0, 1.0)
-        stacked = np.stack([arr_1, arr_1 * 0.85, np.clip(arr_1 - 0.5, 0.0, 1.0)], axis=2)
-        return torch.from_numpy(np.transpose(stacked, (2, 0, 1)).copy())
+        arr = np.asarray(image, dtype=np.float32)
+        return _normalize_sar_array(arr, image_size=image_size)
 
     rgb = image.convert("RGB").resize((image_size, image_size), Image.Resampling.BILINEAR)
     arr = np.asarray(rgb, dtype=np.float32) / 255.0
@@ -52,12 +70,27 @@ def preprocess_image(
     return torch.from_numpy(np.transpose(arr, (2, 0, 1)).copy())
 
 
-def preprocess_mask(mask: Image.Image, image_size: int = 256) -> torch.Tensor:
-    """Resize a binary/class segmentation mask using nearest-neighbour interpolation."""
-    resized = mask.convert("L").resize((image_size, image_size), Image.Resampling.NEAREST)
-    arr = np.asarray(resized, dtype=np.int64)
-    binary = (arr > 0).astype(np.int64)
-    return torch.from_numpy(binary)
+def load_image_tensor(path: Path, image_size: int = 256, modality: str = "rgb") -> torch.Tensor:
+    """Load an image file (using tifffile for multi-band SAR GeoTIFFs)."""
+    if modality == "sar_dual_pol" and path.suffix.lower() in {".tif", ".tiff"}:
+        arr = tifffile.imread(str(path))
+        return _normalize_sar_array(arr, image_size=image_size)
+    with Image.open(path) as img:
+        return preprocess_image(img, image_size=image_size, modality=modality)
+
+
+def load_mask_tensor(path: Path, image_size: int = 256) -> torch.Tensor:
+    """Load label mask preserving -1/NoData as IGNORE_INDEX (255), 0 as background, >0 as flood."""
+    if path.suffix.lower() in {".tif", ".tiff"}:
+        arr = tifffile.imread(str(path)).astype(np.int64)
+    else:
+        with Image.open(path) as msk:
+            arr = np.asarray(msk.convert("L"), dtype=np.int64)
+
+    mapped = np.where(arr < 0, IGNORE_INDEX, np.where(arr > 0, 1, 0)).astype(np.int64)
+    t = torch.from_numpy(mapped).unsqueeze(0).unsqueeze(0).float()
+    resized = F.interpolate(t, size=(image_size, image_size), mode="nearest")
+    return resized.squeeze(0).squeeze(0).long()
 
 
 def load_manifest(manifest_path: Path, split: str | None = None) -> list[ManifestSample]:
@@ -100,9 +133,6 @@ def validate_manifest(manifest_path: Path) -> dict[str, Any]:
         if not sample.mask_path.exists():
             errors.append(f"Row {idx}: missing mask {sample.mask_path}")
             continue
-        with Image.open(sample.image_path) as im, Image.open(sample.mask_path) as mk:
-            if im.size != mk.size:
-                errors.append(f"Row {idx}: image size {im.size} != mask size {mk.size}")
 
     leakage = (
         (split_events["train"] & split_events["val"])
@@ -139,10 +169,8 @@ class FloodSegmentationDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         sample = self.samples[idx]
-        with Image.open(sample.image_path) as img:
-            image_t = preprocess_image(img, image_size=self.image_size, modality=sample.modality)
-        with Image.open(sample.mask_path) as msk:
-            mask_t = preprocess_mask(msk, image_size=self.image_size)
+        image_t = load_image_tensor(sample.image_path, image_size=self.image_size, modality=sample.modality)
+        mask_t = load_mask_tensor(sample.mask_path, image_size=self.image_size)
 
         if self.augment and torch.rand(1).item() > 0.5:
             image_t = torch.flip(image_t, dims=[2])

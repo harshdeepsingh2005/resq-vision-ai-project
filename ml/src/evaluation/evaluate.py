@@ -1,4 +1,4 @@
-"""Segmentation evaluation metrics: IoU, Dice, F1, precision, recall, confusion matrix."""
+"""Segmentation evaluation metrics ignoring NoData (ignore_index=255)."""
 
 from __future__ import annotations
 
@@ -11,21 +11,23 @@ def compute_segmentation_metrics(
     logits: torch.Tensor,
     targets: torch.Tensor,
     num_classes: int = 2,
+    ignore_index: int = 255,
 ) -> dict[str, Any]:
     """Compute pixel-level confusion matrix and per-class segmentation metrics."""
     preds = torch.argmax(logits, dim=1)
+    valid = targets != ignore_index
     ious: list[float] = []
     dices: list[float] = []
     f1s: list[float] = []
     metrics: dict[str, Any] = {}
 
     for cls_id in range(num_classes):
-        pred_c = preds == cls_id
-        targ_c = targets == cls_id
+        pred_c = (preds == cls_id) & valid
+        targ_c = (targets == cls_id) & valid
         tp = int((pred_c & targ_c).sum().item())
         fp = int((pred_c & ~targ_c).sum().item())
         fn = int((~pred_c & targ_c).sum().item())
-        tn = int((~pred_c & ~targ_c).sum().item())
+        tn = int((~(preds == cls_id) & ~(targets == cls_id) & valid).sum().item())
 
         denom_iou = tp + fp + fn
         iou = tp / denom_iou if denom_iou > 0 else 1.0

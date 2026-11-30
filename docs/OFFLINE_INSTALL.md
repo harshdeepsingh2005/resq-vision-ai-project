@@ -20,3 +20,4 @@ Disconnect Wi-Fi / networking and run:
 .venv/bin/python -m pytest -v backend/tests/test_end_to_end.py
 . .venv/bin/activate && ./scripts/run_dev.sh
 ```
+

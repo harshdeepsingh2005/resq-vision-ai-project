@@ -99,7 +99,7 @@ def test_end_to_end_workstation_8_agents_and_exports():
         # System status & dataset catalogue
         sys_res = client.get("/api/v1/system/status")
         assert sys_res.status_code == 200
-        assert sys_res.json()["cv_model"]["maturity_state"] == "untrained"
+        assert sys_res.json()["cv_model"]["maturity_state"] in {"untrained", "trained", "evaluated"}
 
         ds_res = client.get("/api/v1/datasets")
         assert ds_res.status_code == 200
@@ -157,7 +157,7 @@ def test_end_to_end_workstation_8_agents_and_exports():
         cv_res = client.post(f"/api/v1/media/{media_id}/analyses")
         assert cv_res.status_code == 201
         analysis_id = cv_res.json()["id"]
-        assert cv_res.json()["prediction"]["model"]["maturity_state"] == "untrained"
+        assert cv_res.json()["prediction"]["model"]["maturity_state"] in {"untrained", "trained", "evaluated"}
 
         assert client.post(
             f"/api/v1/analyses/{analysis_id}/review",

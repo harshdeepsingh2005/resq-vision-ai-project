@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +14,7 @@ from fastapi.responses import JSONResponse
 from backend.app.api.routes import router as api_router
 from backend.app.core.config import settings
 from backend.app.db.session import Base, SessionLocal, engine
-from backend.app.models.entities import Dataset
+from backend.app.models.entities import Dataset, TrainingRun
 from backend.app.services.rag.knowledge_service import sync_knowledge_corpus
 
 
@@ -21,6 +23,7 @@ def _seed_dataset_catalogue(db) -> None:
     if stale is not None:
         db.delete(stale)
 
+    sen1_ready = Path("ml/data/manifests/sen1floods11_manifest.csv").exists()
     defaults = [
         Dataset(
             id="sen1floods11",
@@ -30,8 +33,9 @@ def _seed_dataset_catalogue(db) -> None:
             licence="CC BY 4.0 (verify before redistribution)",
             modality="sar_dual_pol",
             classes_json=["background", "flood_water"],
-            status="not_downloaded",
-            notes="Must download (Primary MVP): Flood segmentation using satellite imagery (~1.7 GB benchmark).",
+            manifest_path="ml/data/manifests/sen1floods11_manifest.csv" if sen1_ready else "",
+            status="ready" if sen1_ready else "not_downloaded",
+            notes="Must download (Primary MVP): Flood segmentation using satellite imagery (446 HandLabeled S1 SAR chips).",
         ),
         Dataset(
             id="floodnet",
@@ -76,6 +80,22 @@ def _seed_dataset_catalogue(db) -> None:
             existing.classes_json = ds.classes_json
             existing.source_url = ds.source_url
             existing.modality = ds.modality
+            existing.status = ds.status
+            existing.manifest_path = ds.manifest_path
+
+    summary_path = Path("ml/reports/sen1floods11_training_summary.json")
+    if summary_path.exists() and db.query(TrainingRun).count() == 0:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        db.add(
+            TrainingRun(
+                dataset_id="sen1floods11",
+                model_name="unet_flood_baseline",
+                status="evaluated",
+                metrics_json=summary.get("test_metrics", {}),
+                history_json=summary.get("history", []),
+                checkpoint_path=summary.get("checkpoint_path", ""),
+            )
+        )
     db.commit()
 
 
