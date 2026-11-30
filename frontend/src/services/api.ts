@@ -414,6 +414,8 @@ export const api = {
       bbox: number[];
       crs: string;
       estimated_flood_area_km2: number;
+      area_calculation_method?: string;
+      pixel_area_m2?: number | null;
       prediction: CVAnalysis["prediction"];
     }>(`/satellite/scenes/${encodeURIComponent(sceneId)}/segment`, {
       method: "POST",

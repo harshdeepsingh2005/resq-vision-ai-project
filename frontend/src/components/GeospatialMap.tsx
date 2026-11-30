@@ -216,10 +216,10 @@ export const GeospatialMap: React.FC<Props> = ({
     if (!map) return;
     const applyTheme = () => {
       const dark = theme === "dark";
-      map.setPaintProperty("bg", "background-color", dark ? "#06101E" : "#CBD5E1");
-      map.setPaintProperty("base-land", "fill-color", dark ? "#111A2B" : "#F1F5F9");
-      map.setPaintProperty("base-lakes", "fill-color", dark ? "#092338" : "#BAE6FD");
-      map.setPaintProperty("base-rivers", "line-color", dark ? "#164E63" : "#38BDF8");
+      map.setPaintProperty("bg", "background-color", dark ? "#050911" : "#CBD5E1");
+      map.setPaintProperty("base-land", "fill-color", dark ? "#101827" : "#F8FAFC");
+      map.setPaintProperty("base-lakes", "fill-color", dark ? "#0B253A" : "#BAE6FD");
+      map.setPaintProperty("base-rivers", "line-color", dark ? "#155E75" : "#38BDF8");
       map.setPaintProperty("base-countries", "line-color", dark ? "#263449" : "#94A3B8");
     };
     if (map.isStyleLoaded()) applyTheme();
@@ -485,7 +485,7 @@ export const GeospatialMap: React.FC<Props> = ({
         </div>
       )}
 
-      <div style={{ position: "relative", height, border: "1px solid var(--color-border)", borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ position: "relative", height, background: "var(--map-frame-bg)", border: "1px solid var(--color-border)", borderRadius: 6, overflow: "hidden" }}>
         <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
         <div
           className="mono"
@@ -494,10 +494,10 @@ export const GeospatialMap: React.FC<Props> = ({
             bottom: 8,
             left: 8,
             background: "var(--header-bg)",
-            border: "1px solid var(--color-border)",
+            border: "1px solid var(--color-border-strong)",
             borderRadius: 4,
-            padding: "3px 8px",
-            fontSize: 11,
+            padding: "4px 9px",
+            fontSize: 10.5,
             color: "var(--color-ink-secondary)",
             pointerEvents: "none",
           }}

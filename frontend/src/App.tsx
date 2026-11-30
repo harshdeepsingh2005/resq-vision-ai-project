@@ -17,6 +17,7 @@ import {
 } from "./components/Icons";
 import { IncidentWorkspace } from "./components/IncidentWorkspace";
 import { ProvenanceBadge } from "./components/ProvenanceBadge";
+import { EmptyState, InspectorSection, KeyValueRow, KpiCard, SkeletonBlock, StatusDot } from "./components/ui";
 import { SatelliteImageryModule } from "./pages/SatelliteImageryModule";
 import {
   AIWorkbenchModule,
@@ -93,7 +94,22 @@ export const App: React.FC = () => {
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [timelineOpen, setTimelineOpen] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [lowerDockOpen, setLowerDockOpen] = useState(true);
+  const [lowerDockTab, setLowerDockTab] = useState<"activity" | "metadata" | "quality" | "disclosures">("activity");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("observation");
+  const [sceneBusy, setSceneBusy] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [lastSegResult, setLastSegResult] = useState<{
+    sceneId: string;
+    areaKm2: number | null;
+    areaMethod: string;
+    pixelAreaM2: number | null;
+    device: string;
+    durationMs: number;
+    weightsDigest: string;
+    geotiffUrl: string;
+  } | null>(null);
 
   const [system, setSystem] = useState<SystemStatus | null>(null);
   const [datasets, setDatasets] = useState<any[]>([]);
@@ -153,6 +169,8 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load backend data.");
+    } finally {
+      setInitialLoading(false);
     }
   };
 
@@ -202,6 +220,7 @@ export const App: React.FC = () => {
   };
 
   const activeScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
+  const activeNavItem = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === nav);
 
   const filteredIncidents = incidents.filter((inc) => {
     const matchesSearch =
@@ -212,63 +231,93 @@ export const App: React.FC = () => {
   });
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       <aside className="left-rail" aria-label="Operations Centre Navigation">
         <div className="rail-brand">
-          <h1 className="rail-brand-title">
-            <span className="brand-dot" aria-hidden="true" />
-            RESQ-VISION AI
-          </h1>
-          <p className="rail-brand-sub">Geospatial Intel Ops</p>
+          {!sidebarCollapsed && (
+            <div style={{ minWidth: 0 }}>
+              <h1 className="rail-brand-title">
+                <span className="brand-dot" aria-hidden="true" />
+                RESQ-VISION AI
+              </h1>
+              <p className="rail-brand-sub">Geospatial Intel Ops</p>
+            </div>
+          )}
+          <button
+            type="button"
+            className="rail-collapse-btn"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label={sidebarCollapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {sidebarCollapsed ? "»" : "«"}
+          </button>
         </div>
 
         <nav className="rail-nav">
           {NAV_GROUPS.map((group) => (
             <div key={group.heading} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              <div className="rail-section-label">{group.heading}</div>
+              {!sidebarCollapsed && <div className="rail-section-label">{group.heading}</div>}
               {group.items.map((item) => (
                 <button
                   key={item.id}
                   className={`rail-btn ${nav === item.id ? "active" : ""}`}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  aria-label={item.label}
                   onClick={() => {
                     setNav(item.id);
                     if (item.id !== "incidents") setSelectedIncident(null);
                   }}
                 >
                   {item.icon}
-                  <span>{item.label}</span>
+                  {!sidebarCollapsed && <span>{item.label}</span>}
                 </button>
               ))}
             </div>
           ))}
         </nav>
 
-        <div className="rail-footer">
-          <div>Mode: {system?.offline_mode ? "Offline Local" : "Connected"}</div>
-          <div>CV: {system?.cv_model.maturity_state ?? "checking"}</div>
-          <div>Scenes: {scenes.length} indexed</div>
-        </div>
+        {!sidebarCollapsed && (
+          <div className="rail-footer">
+            <div>Mode: {system?.offline_mode ? "Offline Local" : "Connected"}</div>
+            <div>CV: {system?.cv_model.maturity_state ?? "checking"}</div>
+            <div>Scenes: {scenes.length} indexed</div>
+          </div>
+        )}
       </aside>
 
       <div className="main-column">
         <header className="context-header">
+          <div className="header-left">
+            <span className="header-brand-chip">RESQ-VISION AI</span>
+            <span className="header-sep" aria-hidden="true">/</span>
+            <span className="header-breadcrumb">{activeNavItem?.label ?? "Workspace"}</span>
+          </div>
+
           <span className="advisory-pill">
-            <IconShield />
+            <IconShield size={13} />
             Decision-Support Prototype — Advisory Only — Human Review Required
           </span>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="header-right">
             <span className="offline-pill">
-              {system?.offline_mode ? "Offline-First" : "Online"} · {system?.hardware.mps_available ? "Apple MPS" : "CPU"} ·{" "}
+              <StatusDot tone={system?.offline_mode ? "success" : "warning"} />
+              {system?.offline_mode ? "Offline Local" : "Online"}
+            </span>
+            <span className="offline-pill">
+              <StatusDot tone={system?.hardware.mps_available ? "cyan" : "muted"} />
+              {system?.hardware.mps_available ? "Apple MPS" : "CPU"}
+            </span>
+            <span className="offline-pill">
               {system?.hardware.disk_free_gb ?? "--"} GB free
             </span>
             <button
               className="btn btn-secondary"
-              style={{ height: 30, padding: "4px 10px" }}
+              style={{ height: 28, padding: "4px 10px" }}
               onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
               aria-label="Toggle color theme"
             >
-              {theme === "dark" ? <IconSun /> : <IconMoon />}
+              {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
               <span>{theme === "dark" ? "Light" : "Dark"}</span>
             </button>
           </div>
@@ -299,26 +348,23 @@ export const App: React.FC = () => {
 
           {nav === "command" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {/* Command Centre Top Strip */}
+              {/* Command Centre Title & Workspace Controls */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                 <div>
                   <h2 className="page-title" style={{ marginBottom: 2 }}>Geospatial Command Centre</h2>
-                  <div className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
-                    Incidents: {incidents.length} · Sentinel-1 Scenes: {scenes.length} · U-Net:{" "}
-                    {system?.cv_model.maturity_state ?? "untrained"} · Ollama:{" "}
-                    {system?.ollama.reachable ? "ready" : "offline"}
-                  </div>
+                  <p style={{ margin: 0, fontSize: 12, color: "var(--color-ink-secondary)" }}>
+                    Multi-source Sentinel-1 SAR intelligence, U-Net flood segmentation, and human-supervised incident operations.
+                  </p>
                 </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn btn-secondary" style={{ height: 30 }} onClick={() => setInspectorOpen((v) => !v)}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button className="btn btn-secondary" onClick={() => setInspectorOpen((v) => !v)}>
                     {inspectorOpen ? "Hide Inspector" : "Show Inspector"}
                   </button>
-                  <button className="btn btn-secondary" style={{ height: 30 }} onClick={() => setTimelineOpen((v) => !v)}>
+                  <button className="btn btn-secondary" onClick={() => setTimelineOpen((v) => !v)}>
                     {timelineOpen ? "Hide Timeline" : "Show Timeline"}
                   </button>
                   <button
                     className="btn btn-primary"
-                    style={{ height: 30 }}
                     onClick={() => {
                       setNav("incidents");
                       setSelectedIncident(null);
@@ -330,16 +376,51 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
+              {/* Operational KPI Strip */}
+              {initialLoading && !system ? (
+                <div className="kpi-strip">
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <SkeletonBlock key={i} height={74} />
+                  ))}
+                </div>
+              ) : (
+                <div className="kpi-strip">
+                  <KpiCard
+                    label="Active Incidents"
+                    value={incidents.length}
+                    sublabel={`${incidents.filter((i) => i.status === "open").length} open for review`}
+                    tone={incidents.length > 0 ? "warning" : "muted"}
+                  />
+                  <KpiCard
+                    label="Sentinel-1 Scenes"
+                    value={scenes.length}
+                    sublabel={activeScene ? `Active: ${activeScene.id}` : "No scene selected"}
+                    tone={scenes.length > 0 ? "cyan" : "muted"}
+                  />
+                  <KpiCard
+                    label="CV Model Status"
+                    value={system?.cv_model.maturity_state ?? "untrained"}
+                    sublabel={`${system?.cv_model.name ?? "unet_flood_baseline"} (${system?.cv_model.weights_digest?.slice(0, 8) ?? "n/a"})`}
+                    tone={system?.cv_model.maturity_state === "evaluated" ? "success" : "warning"}
+                  />
+                  <KpiCard
+                    label="AI Inference Engine"
+                    value={system?.ollama.reachable ? "Ollama Ready" : "Fallback Mode"}
+                    sublabel={system?.ollama.configured_chat_model ?? "deterministic"}
+                    tone={system?.ollama.reachable ? "success" : "warning"}
+                  />
+                  <KpiCard
+                    label="Offline Runtime"
+                    value={system?.offline_mode ? "Offline Local" : "Connected"}
+                    sublabel={`${system?.hardware.mps_available ? "Apple MPS" : "CPU"} · ${system?.hardware.disk_free_gb ?? "--"} GB free`}
+                    tone={system?.offline_mode ? "success" : "cyan"}
+                  />
+                </div>
+              )}
+
               {/* Central Map + Collapsible Right Contextual Inspector */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: inspectorOpen ? "1fr 340px" : "1fr",
-                  gap: 14,
-                  alignItems: "start",
-                }}
-              >
-                <div className="survey-panel" style={{ padding: 12 }}>
+              <div className={`command-workspace ${inspectorOpen ? "" : "inspector-hidden"}`}>
+                <div className="map-panel">
                   <GeospatialMap
                     theme={theme}
                     incidents={incidents}
@@ -359,13 +440,13 @@ export const App: React.FC = () => {
                       setInspectorOpen(true);
                     }}
                     onAoiBboxChange={setDrawnAoiBbox}
-                    height={500}
+                    height={510}
                   />
                 </div>
 
                 {inspectorOpen && (
-                  <aside className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div className="tab-bar" style={{ marginBottom: 4 }}>
+                  <aside className="inspector-panel" aria-label="Context-Aware Intelligence Inspector">
+                    <div className="tab-bar" style={{ marginBottom: 0 }}>
                       {(
                         [
                           ["observation", "Observation"],
@@ -388,202 +469,423 @@ export const App: React.FC = () => {
                     </div>
 
                     {inspectorTab === "observation" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">Satellite Observation</h4>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                         {!activeScene ? (
-                          <p style={{ color: "var(--color-ink-secondary)" }}>Select a Sentinel-1 footprint on the map or timeline.</p>
+                          <EmptyState
+                            title="No Scene Selected"
+                            description="Select a Sentinel-1 footprint on the map or multi-temporal timeline to inspect metadata and run operations."
+                          />
                         ) : (
-                          <div className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
-                            <div><strong style={{ color: "var(--color-ink-primary)" }}>{activeScene.id}</strong></div>
-                            <div>sensor: {activeScene.platform} / {activeScene.sensor}</div>
-                            <div>date: {activeScene.acquisition_at}</div>
-                            <div>res: {activeScene.resolution_m}m · {activeScene.crs}</div>
-                            <div>bands: {activeScene.bands.join(", ")}</div>
-                            <div>orbit: {String(activeScene.metadata?.orbit ?? "N/A")}</div>
-                            <div>checksum: {activeScene.checksum}</div>
-                            <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                              <button
-                                className="btn btn-secondary"
-                                style={{ height: 28 }}
-                                onClick={async () => {
-                                  const res = await api.renderSatelliteScene(activeScene.id, "s1_vv");
-                                  addRasterLayer({
-                                    id: `${activeScene.id}-vv`,
-                                    imageUrl: res.product.image_url,
-                                    bbox: res.product.bbox,
-                                    label: `${activeScene.id} (S1 VV)`,
-                                    source: "Sentinel-1 C-SAR",
-                                  });
-                                }}
-                              >
-                                Overlay VV
-                              </button>
-                              <button
-                                className="btn btn-primary"
-                                style={{ height: 28 }}
-                                onClick={async () => {
-                                  const res = await api.segmentSatelliteScene(activeScene.id);
-                                  addRasterLayer({
-                                    id: `${activeScene.id}-unet`,
-                                    imageUrl: res.image_url,
-                                    bbox: res.bbox,
-                                    label: `${activeScene.id} (U-Net Mask)`,
-                                    source: "PyTorch U-Net",
-                                  });
-                                }}
-                              >
-                                Run U-Net
-                              </button>
-                            </div>
-                          </div>
+                          <>
+                            <InspectorSection title="Scene Identification" right={<ProvenanceBadge value={activeScene.crs} />}>
+                              <KeyValueRow label="Scene ID" value={activeScene.id} />
+                              <KeyValueRow label="Platform" value={activeScene.platform} />
+                              <KeyValueRow label="Sensor" value={activeScene.sensor} />
+                              <KeyValueRow label="Acquisition" value={activeScene.acquisition_at} />
+                              <KeyValueRow label="Resolution" value={`${activeScene.resolution_m} m`} />
+                              <KeyValueRow label="Bands" value={activeScene.bands.join(", ")} />
+                              <KeyValueRow label="Orbit" value={String(activeScene.metadata?.orbit ?? "N/A")} />
+                              <KeyValueRow label="Checksum" value={activeScene.checksum.slice(0, 16)} />
+                            </InspectorSection>
+
+                            <InspectorSection title="Available Operations">
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                                <button
+                                  className="btn btn-secondary"
+                                  disabled={sceneBusy}
+                                  onClick={async () => {
+                                    setSceneBusy(true);
+                                    setErrorMsg(null);
+                                    try {
+                                      const res = await api.renderSatelliteScene(activeScene.id, "s1_vv");
+                                      addRasterLayer({
+                                        id: `${activeScene.id}-vv`,
+                                        imageUrl: res.product.image_url,
+                                        bbox: res.product.bbox,
+                                        label: `${activeScene.id} (S1 VV)`,
+                                        source: "Sentinel-1 C-SAR",
+                                      });
+                                    } catch (err) {
+                                      setErrorMsg(err instanceof Error ? err.message : "Failed to overlay S1 VV.");
+                                    } finally {
+                                      setSceneBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Overlay VV
+                                </button>
+                                <button
+                                  className="btn btn-secondary"
+                                  disabled={sceneBusy}
+                                  onClick={async () => {
+                                    setSceneBusy(true);
+                                    setErrorMsg(null);
+                                    try {
+                                      const res = await api.renderSatelliteScene(activeScene.id, "s1_vh");
+                                      addRasterLayer({
+                                        id: `${activeScene.id}-vh`,
+                                        imageUrl: res.product.image_url,
+                                        bbox: res.product.bbox,
+                                        label: `${activeScene.id} (S1 VH)`,
+                                        source: "Sentinel-1 C-SAR",
+                                      });
+                                    } catch (err) {
+                                      setErrorMsg(err instanceof Error ? err.message : "Failed to overlay S1 VH.");
+                                    } finally {
+                                      setSceneBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Overlay VH
+                                </button>
+                                <button
+                                  className="btn btn-primary"
+                                  disabled={sceneBusy}
+                                  onClick={async () => {
+                                    setSceneBusy(true);
+                                    setErrorMsg(null);
+                                    try {
+                                      const res = await api.segmentSatelliteScene(activeScene.id);
+                                      addRasterLayer({
+                                        id: `${activeScene.id}-unet`,
+                                        imageUrl: res.image_url,
+                                        bbox: res.bbox,
+                                        label: `${activeScene.id} (U-Net Mask)`,
+                                        source: "PyTorch U-Net",
+                                      });
+                                      setLastSegResult({
+                                        sceneId: activeScene.id,
+                                        areaKm2: res.estimated_flood_area_km2,
+                                        areaMethod: res.area_calculation_method ?? "approximate_geodesic_mean_lat_epsg4326",
+                                        pixelAreaM2: res.pixel_area_m2 ?? null,
+                                        device: res.prediction?.runtime?.device ?? "cpu",
+                                        durationMs: res.prediction?.runtime?.duration_ms ?? 0,
+                                        weightsDigest: res.prediction?.model?.weights_digest ?? "",
+                                        geotiffUrl: res.geotiff_url ?? "",
+                                      });
+                                      setInspectorTab("flood");
+                                    } catch (err) {
+                                      setErrorMsg(err instanceof Error ? err.message : "U-Net segmentation failed.");
+                                    } finally {
+                                      setSceneBusy(false);
+                                    }
+                                  }}
+                                >
+                                  {sceneBusy ? "Running..." : "Run U-Net"}
+                                </button>
+                                <button
+                                  className="btn btn-secondary"
+                                  onClick={() => setNav("satellite")}
+                                >
+                                  Inspect Scene
+                                </button>
+                              </div>
+                            </InspectorSection>
+                          </>
                         )}
                       </div>
                     )}
 
                     {inspectorTab === "flood" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">Flood Analysis</h4>
-                        <div style={{ marginBottom: 8 }}>
-                          <ProvenanceBadge value={system?.cv_model.maturity_state ?? "untrained"} />
-                        </div>
-                        <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
-                          Active model: <span className="mono">{system?.cv_model.name}</span> ({system?.cv_model.weights_digest}).
-                        </p>
-                        {rasterLayers.length > 0 && (
-                          <div className="mono" style={{ fontSize: 11, color: "var(--color-cyan-bright)" }}>
-                            Active map layers: {rasterLayers.filter((l) => l.visible).length} / {rasterLayers.length}
-                          </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <InspectorSection
+                          title="Model Provenance"
+                          right={<ProvenanceBadge value={system?.cv_model.maturity_state ?? "untrained"} />}
+                        >
+                          <KeyValueRow label="Architecture" value={system?.cv_model.name ?? "unet_flood_baseline"} />
+                          <KeyValueRow label="Weights Digest" value={system?.cv_model.weights_digest ?? "n/a"} />
+                          <KeyValueRow label="Active Overlays" value={`${rasterLayers.filter((l) => l.visible).length} / ${rasterLayers.length}`} />
+                        </InspectorSection>
+
+                        {lastSegResult ? (
+                          <InspectorSection title="Latest Segmentation Output">
+                            <KeyValueRow label="Scene" value={lastSegResult.sceneId} />
+                            <KeyValueRow
+                              label="Est. Flood Area"
+                              value={lastSegResult.areaKm2 !== null ? `${lastSegResult.areaKm2} km²` : "unverified"}
+                            />
+                            <KeyValueRow label="Area Method" value={lastSegResult.areaMethod} />
+                            <KeyValueRow
+                              label="Pixel Area"
+                              value={lastSegResult.pixelAreaM2 !== null ? `${lastSegResult.pixelAreaM2} m²` : "n/a"}
+                            />
+                            <KeyValueRow label="Runtime" value={`${lastSegResult.device} · ${lastSegResult.durationMs} ms`} />
+                            <a
+                              className="btn btn-secondary"
+                              style={{ marginTop: 4 }}
+                              href={lastSegResult.geotiffUrl}
+                              download
+                            >
+                              Download Mask GeoTIFF
+                            </a>
+                          </InspectorSection>
+                        ) : (
+                          <EmptyState
+                            title="No Flood Mask Computed"
+                            description="Run U-Net from the Observation tab to generate a georeferenced flood extent mask."
+                          />
                         )}
+
+                        <p style={{ margin: 0, fontSize: 11, color: "var(--color-ink-muted)" }}>
+                          Note: Model scores are uncalibrated softmax outputs. Segmentation does not estimate water depth, velocity, or structural damage.
+                        </p>
                       </div>
                     )}
 
                     {inspectorTab === "terrain" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">Terrain &amp; Rainfall</h4>
-                        <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
-                          DEM slope/hillshade and GPM IMERG rainfall accumulation engines are ready. Upload a local DEM GeoTIFF or GPM raster in Geospatial Intel to overlay.
+                      <InspectorSection title="Terrain & Rainfall Engines">
+                        <p style={{ color: "var(--color-ink-secondary)", margin: 0, fontSize: 12 }}>
+                          DEM slope/hillshade and GPM IMERG rainfall accumulation engines are ready. Local Copernicus DEM and GPM raster archives are not downloaded; upload a local GeoTIFF in Geospatial Intel to overlay.
                         </p>
-                      </div>
+                      </InspectorSection>
                     )}
 
                     {inspectorTab === "exposure" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">Exposure &amp; Resources</h4>
-                        <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
-                          Local layers: {layers.length} · Registered resources: {resources.length}. Requires a selected scene or drawn AOI.
-                        </p>
-                        <button
-                          className="btn btn-secondary"
-                          style={{ height: 28 }}
-                          onClick={async () => {
-                            const bbox =
-                              drawnAoiBbox ?? (activeScene && activeScene.bbox.length === 4 ? activeScene.bbox : null);
-                            if (!bbox) {
-                              setErrorMsg("Select a satellite scene or draw an AOI polygon on the map before running exposure analysis.");
-                              return;
-                            }
-                            try {
-                              const res = await api.analyzeExposure(bbox);
-                              setExposureRes(res);
-                            } catch (err) {
-                              setErrorMsg(err instanceof Error ? err.message : "Exposure analysis failed.");
-                            }
-                          }}
-                        >
-                          Run Exposure Check
-                        </button>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <InspectorSection title="Coarse Bounding-Box Screening">
+                          <KeyValueRow label="Local Layers" value={layers.length} />
+                          <KeyValueRow label="Resources" value={resources.length} />
+                          <KeyValueRow
+                            label="Target BBox"
+                            value={drawnAoiBbox ? "Drawn AOI" : activeScene ? activeScene.id : "None"}
+                          />
+                          <button
+                            className="btn btn-secondary"
+                            style={{ marginTop: 4 }}
+                            onClick={async () => {
+                              const bbox =
+                                drawnAoiBbox ?? (activeScene && activeScene.bbox.length === 4 ? activeScene.bbox : null);
+                              if (!bbox) {
+                                setErrorMsg("Select a satellite scene or draw an AOI polygon on the map before running exposure analysis.");
+                                return;
+                              }
+                              setErrorMsg(null);
+                              try {
+                                const res = await api.analyzeExposure(bbox);
+                                setExposureRes(res);
+                              } catch (err) {
+                                setErrorMsg(err instanceof Error ? err.message : "Exposure analysis failed.");
+                              }
+                            }}
+                          >
+                            Run Exposure Check
+                          </button>
+                        </InspectorSection>
+
                         {exposureRes && (
-                          <div className="mono" style={{ fontSize: 11, marginTop: 8, color: "var(--color-ink-secondary)", display: "flex", flexDirection: "column", gap: 3 }}>
-                            <div>status: <strong style={{ color: "var(--color-amber)" }}>{exposureRes.status}</strong></div>
-                            <div>method: {exposureRes.method ?? "coarse_bbox_screening"} (Bounding-box screening only)</div>
-                            <div>provenance: {exposureRes.dataset_provenance ?? "none"}</div>
-                            <div>affected_count: {exposureRes.affected_count ?? "unavailable"}</div>
-                            <div>population_field: {String(exposureRes.population_field_available ?? false)}</div>
-                            {exposureRes.reason && <div>note: {exposureRes.reason}</div>}
+                          <InspectorSection title="Screening Output" right={<ProvenanceBadge value={exposureRes.status} />}>
+                            <KeyValueRow label="Method" value={`${exposureRes.method ?? "coarse_bbox_screening"} (BBox only)`} />
+                            <KeyValueRow label="Provenance" value={exposureRes.dataset_provenance ?? "none"} />
+                            <KeyValueRow label="Affected Count" value={exposureRes.affected_count ?? "unavailable"} />
+                            <KeyValueRow label="Population Field" value={String(exposureRes.population_field_available ?? false)} />
+                            {exposureRes.reason && (
+                              <div style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>{exposureRes.reason}</div>
+                            )}
                             {exposureRes.limitations?.length > 0 && (
-                              <ul style={{ margin: "4px 0 0", paddingLeft: 16 }}>
+                              <ul style={{ margin: "4px 0 0", paddingLeft: 16, fontSize: 11, color: "var(--color-ink-muted)" }}>
                                 {exposureRes.limitations.map((lim, idx) => (
                                   <li key={idx}>{lim}</li>
                                 ))}
                               </ul>
                             )}
-                          </div>
+                          </InspectorSection>
                         )}
                       </div>
                     )}
 
                     {inspectorTab === "evidence" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">Evidence &amp; Audit</h4>
-                        {audits.slice(0, 5).map((a) => (
-                          <div key={a.id} className="mono" style={{ fontSize: 10.5, borderBottom: "1px solid var(--color-border)", padding: "4px 0" }}>
-                            {a.action} · {a.created_at.slice(11, 19)}
-                          </div>
-                        ))}
-                      </div>
+                      <InspectorSection title="Recent Audit Events">
+                        {audits.length === 0 ? (
+                          <EmptyState title="No Audit Events" description="Processing and review events will appear here." />
+                        ) : (
+                          audits.slice(0, 8).map((a) => (
+                            <div key={a.id} className="kv-row" style={{ borderBottom: "1px solid var(--color-border)", padding: "4px 0" }}>
+                              <span className="kv-label mono" style={{ fontSize: 10.5 }}>{a.action}</span>
+                              <span className="kv-value mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>
+                                {a.created_at.slice(11, 19)}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </InspectorSection>
                     )}
 
                     {inspectorTab === "ai" && (
-                      <div style={{ fontSize: 12 }}>
-                        <h4 className="section-title">AI Assessment</h4>
+                      <InspectorSection title="Incident AI Assessment">
                         {!selectedIncident ? (
-                          <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
-                            Click an incident marker on the map or open Incident Operations to inspect AI assessments.
-                          </p>
+                          <EmptyState
+                            title="No Incident Selected"
+                            description="Click an incident marker on the map or open Incident Operations to inspect 8-agent AI assessments."
+                          />
                         ) : (
-                          <div>
-                            <strong>{selectedIncident.title}</strong>
-                            <p style={{ color: "var(--color-ink-secondary)" }}>
-                              Assessments: {selectedIncident.assessments.length}
-                            </p>
-                            <button className="btn btn-primary" style={{ height: 28 }} onClick={() => setNav("incidents")}>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            <KeyValueRow label="Incident" value={selectedIncident.title} mono={false} />
+                            <KeyValueRow label="Assessments" value={selectedIncident.assessments.length} />
+                            <button className="btn btn-primary" onClick={() => setNav("incidents")}>
                               Open Investigation
                             </button>
                           </div>
                         )}
-                      </div>
+                      </InspectorSection>
                     )}
                   </aside>
                 )}
               </div>
 
-              {/* Collapsible Bottom Multi-Temporal Timeline */}
+              {/* Multi-Temporal Observation Timeline */}
               {timelineOpen && (
                 <div className="survey-panel" style={{ padding: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                    <h3 className="section-title" style={{ margin: 0 }}>Multi-Temporal Observation Timeline</h3>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <StatusDot tone="cyan" />
+                      <h3 className="section-title" style={{ margin: 0 }}>Multi-Temporal Observation Timeline</h3>
+                      <span className="badge badge-neutral">{scenes.length} indexed</span>
+                    </div>
                     <span className="mono" style={{ fontSize: 11, color: "var(--color-ink-muted)" }}>
-                      Click a scene to zoom &amp; inspect
+                      Select observation to focus map &amp; inspector
                     </span>
                   </div>
-                  <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4 }}>
-                    {scenes.slice(0, 14).map((s) => (
+                  {scenes.length === 0 ? (
+                    <EmptyState
+                      title="No Local Scenes Indexed"
+                      description="Place Sen1Floods11 S1Hand GeoTIFFs under ml/data/raw/Sen1Floods11 to populate the timeline."
+                    />
+                  ) : (
+                    <div className="timeline-strip">
+                      {scenes.slice(0, 18).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={`timeline-card ${selectedSceneId === s.id ? "active" : ""}`}
+                          onClick={() => {
+                            setSelectedSceneId(s.id);
+                            setInspectorTab("observation");
+                            setInspectorOpen(true);
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                            <span className="mono" style={{ fontSize: 10.5, color: "var(--color-cyan-bright)" }}>
+                              {s.acquisition_at}
+                            </span>
+                            <span className="mono" style={{ fontSize: 10, color: "var(--color-ink-muted)" }}>
+                              {s.platform}
+                            </span>
+                          </div>
+                          <div className="mono" style={{ fontSize: 11.5, fontWeight: 600 }}>{s.id}</div>
+                          <div className="mono" style={{ fontSize: 10, color: "var(--color-ink-secondary)" }}>
+                            {s.resolution_m}m · {s.bands.join("/")} · {s.crs}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Contextual Lower Workspace Dock */}
+              <div className="lower-dock">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div className="tab-bar" style={{ marginBottom: 0, borderBottom: "none" }}>
+                    {(
+                      [
+                        ["activity", "Processing & Audit"],
+                        ["metadata", "Selected Scene Bounds"],
+                        ["quality", "Model Quality"],
+                        ["disclosures", "Scientific Disclosures"],
+                      ] as const
+                    ).map(([k, label]) => (
                       <button
-                        key={s.id}
-                        type="button"
+                        key={k}
+                        className={`tab-btn ${lowerDockTab === k ? "active" : ""}`}
                         onClick={() => {
-                          setSelectedSceneId(s.id);
-                          setInspectorTab("observation");
-                          setInspectorOpen(true);
-                        }}
-                        style={{
-                          flex: "0 0 auto",
-                          padding: "6px 10px",
-                          borderRadius: 6,
-                          border: selectedSceneId === s.id ? "1px solid var(--color-cyan)" : "1px solid var(--color-border)",
-                          background: selectedSceneId === s.id ? "var(--color-cyan-tint)" : "var(--color-recessed)",
-                          color: "var(--color-ink-primary)",
-                          textAlign: "left",
-                          cursor: "pointer",
+                          setLowerDockTab(k);
+                          setLowerDockOpen(true);
                         }}
                       >
-                        <div className="mono" style={{ fontSize: 10.5, color: "var(--color-cyan-bright)" }}>{s.acquisition_at}</div>
-                        <div className="mono" style={{ fontSize: 11, fontWeight: 600 }}>{s.id}</div>
+                        {label}
                       </button>
                     ))}
                   </div>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ height: 26, padding: "2px 10px", fontSize: 11 }}
+                    onClick={() => setLowerDockOpen((v) => !v)}
+                  >
+                    {lowerDockOpen ? "Collapse" : "Expand"}
+                  </button>
                 </div>
-              )}
+
+                {lowerDockOpen && (
+                  <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: 10, marginTop: 4 }}>
+                    {lowerDockTab === "activity" && (
+                      <div className="survey-grid-3">
+                        {audits.slice(0, 3).map((a) => (
+                          <div key={a.id} className="inspector-section">
+                            <div className="mono" style={{ fontSize: 11, fontWeight: 600 }}>{a.action}</div>
+                            <div className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>
+                              {a.created_at}
+                            </div>
+                          </div>
+                        ))}
+                        {audits.length === 0 && (
+                          <div style={{ fontSize: 12, color: "var(--color-ink-secondary)" }}>No recent processing events recorded.</div>
+                        )}
+                      </div>
+                    )}
+
+                    {lowerDockTab === "metadata" && (
+                      activeScene ? (
+                        <div className="survey-grid-4">
+                          <div className="inspector-section">
+                            <KeyValueRow label="Bounding Box" value={activeScene.bbox.map((v) => v.toFixed(4)).join(", ")} />
+                          </div>
+                          <div className="inspector-section">
+                            <KeyValueRow label="CRS" value={activeScene.crs} />
+                          </div>
+                          <div className="inspector-section">
+                            <KeyValueRow label="Event Location" value={String(activeScene.metadata?.event_location ?? "Sen1Floods11")} mono={false} />
+                          </div>
+                          <div className="inspector-section">
+                            <KeyValueRow label="Raster Overlays" value={`${rasterLayers.length} loaded`} />
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 12, color: "var(--color-ink-secondary)" }}>Select a scene to inspect bounding coordinates.</div>
+                      )
+                    )}
+
+                    {lowerDockTab === "quality" && (
+                      <div className="survey-grid-4">
+                        <div className="inspector-section">
+                          <KeyValueRow label="Checkpoint" value={system?.cv_model.name ?? "unet_flood_baseline"} />
+                        </div>
+                        <div className="inspector-section">
+                          <KeyValueRow label="Maturity" value={system?.cv_model.maturity_state ?? "untrained"} />
+                        </div>
+                        <div className="inspector-section">
+                          <KeyValueRow label="Weights Digest" value={system?.cv_model.weights_digest ?? "n/a"} />
+                        </div>
+                        <div className="inspector-section">
+                          <KeyValueRow label="Compute" value={system?.hardware.mps_available ? "Apple MPS" : "CPU"} />
+                        </div>
+                      </div>
+                    )}
+
+                    {lowerDockTab === "disclosures" && (
+                      <div className="survey-grid-2" style={{ fontSize: 11.5, color: "var(--color-ink-secondary)" }}>
+                        <div>
+                          • Flood area uses approximate WGS84 mean-latitude geodesic scaling (`approximate_geodesic_mean_lat_epsg4326`).<br />
+                          • Exposure analysis performs coarse bounding-box screening (`coarse_bbox_screening`), not exact polygon intersection.
+                        </div>
+                        <div>
+                          • U-Net scores are uncalibrated softmax outputs; water depth, velocity, and casualties are never estimated.<br />
+                          • Temporal comparison rejects misaligned grids rather than resampling automatically.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -712,29 +1014,55 @@ export const App: React.FC = () => {
           {nav === "vision" && <VisionLabModule datasets={datasets} ml={ml} />}
           {nav === "ai" && <AIWorkbenchModule system={system} />}
           {nav === "impact" && (
-            <div>
-              <h2 className="page-title">Impact Assessment</h2>
-              <p className="page-subtitle">
-                Consolidates flood-extent observations and intersecting spatial layers across incidents. Flood depth, velocity, structural damage, and casualties are never inferred from segmentation masks alone.
-              </p>
-              <div className="survey-panel">
-                <p style={{ margin: 0, color: "var(--color-ink-secondary)" }}>
-                  Open an incident in <strong>Incident Operations</strong> and run the 8-Agent Assessment to inspect incident-level impact summaries.
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div>
+                <h2 className="page-title">Impact Assessment</h2>
+                <p className="page-subtitle">
+                  Consolidates flood-extent observations, coarse bounding-box exposure screening, and intersecting spatial layers. Flood depth, velocity, structural damage, and casualties are never inferred from segmentation masks alone.
                 </p>
+              </div>
+              <div className="survey-grid-3">
+                <KpiCard label="Indexed Incidents" value={incidents.length} sublabel="Select in Incident Operations" tone="cyan" />
+                <KpiCard label="Local Spatial Layers" value={layers.length} sublabel="GeoJSON / GeoPackage / GeoTIFF" tone="muted" />
+                <KpiCard label="Exposure Method" value="BBox Screening" sublabel="Coarse bounding-box only" tone="warning" />
+              </div>
+              <div className="survey-panel">
+                <EmptyState
+                  title="Incident-Level Impact Workspace"
+                  description="Open an incident in Incident Operations and run the 8-Agent Assessment, or run coarse bounding-box exposure screening from the Command Centre."
+                  action={
+                    <button className="btn btn-primary" onClick={() => setNav("incidents")}>
+                      Open Incident Operations
+                    </button>
+                  }
+                />
               </div>
             </div>
           )}
           {nav === "resources" && <ResourceModule resources={resources} onRefresh={refreshAll} onError={setErrorMsg} />}
           {nav === "reports" && (
-            <div>
-              <h2 className="page-title">Reports &amp; Briefings</h2>
-              <p className="page-subtitle">
-                Generate, review, approve, and export evidence-linked briefing reports in PDF, JSON, or Markdown from any incident workspace.
-              </p>
-              <div className="survey-panel">
-                <p style={{ margin: 0, color: "var(--color-ink-secondary)" }}>
-                  Total generated reports: <strong className="mono">{system?.counts.reports ?? 0}</strong>. Open an incident in <strong>Incident Operations</strong> → <strong>Reports</strong> to approve or export.
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div>
+                <h2 className="page-title">Reports &amp; Briefings</h2>
+                <p className="page-subtitle">
+                  Generate, review, approve, and export evidence-linked briefing reports in PDF, JSON, or Markdown from any incident workspace.
                 </p>
+              </div>
+              <div className="survey-grid-3">
+                <KpiCard label="Generated Reports" value={system?.counts.reports ?? 0} sublabel="Stored locally in SQLite" tone="cyan" />
+                <KpiCard label="Assessments" value={system?.counts.assessments ?? 0} sublabel="Human review required" tone="warning" />
+                <KpiCard label="Export Formats" value="PDF · MD · JSON" sublabel="Offline local generation" tone="success" />
+              </div>
+              <div className="survey-panel">
+                <EmptyState
+                  title="Incident Report & Approval Workflow"
+                  description="Reports are generated and human-approved inside each incident workspace to guarantee evidence provenance."
+                  action={
+                    <button className="btn btn-primary" onClick={() => setNav("incidents")}>
+                      Go to Incident Operations
+                    </button>
+                  }
+                />
               </div>
             </div>
           )}

@@ -1,37 +1,46 @@
 :root {
-  --color-cyan: #06B6D4;
-  --color-cyan-bright: #22D3EE;
-  --color-cyan-tint: #083344;
+  /* Core Geospatial Dark Palette */
+  --color-ground: #080D16;
+  --color-recessed: #070B12;
+  --color-surface: #101827;
+  --color-surface-secondary: #172235;
+  --color-elevated: #1D2B40;
 
-  --color-coral: #FF4D6D;
-  --color-coral-tint: #3B0D19;
-  --color-lime: #84CC16;
-  --color-lime-tint: #1A2E05;
-  --color-amber: #F59E0B;
-  --color-amber-tint: #3B2604;
-  --color-violet: #8B5CF6;
-  --color-violet-tint: #2E1065;
-
-  --color-ground: #0B0F19;
-  --color-surface: #111827;
-  --color-elevated: #182234;
-  --color-recessed: #070A12;
-
-  --color-ink-primary: #F8FAFC;
+  /* Typography */
+  --color-ink-primary: #F1F5F9;
   --color-ink-secondary: #94A3B8;
   --color-ink-muted: #64748B;
 
-  --color-border: #1E293B;
-  --color-border-strong: #334155;
-  --header-bg: rgba(17, 24, 39, 0.92);
+  /* Accents & Semantic Status */
+  --color-cyan: #22D3EE;
+  --color-cyan-bright: #67E8F9;
+  --color-cyan-tint: rgba(34, 211, 238, 0.12);
 
-  --badge-model-text: #C4B5FD;
-  --badge-verified-text: #BEF264;
-  --badge-uncertain-text: #FCD34D;
-  --badge-danger-text: #FDA4AF;
+  --color-lime: #34D399;
+  --color-lime-tint: rgba(52, 211, 153, 0.12);
 
-  --font-sans: "Space Grotesk", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-amber: #FBBF24;
+  --color-amber-tint: rgba(251, 191, 36, 0.12);
+
+  --color-coral: #FB7185;
+  --color-coral-tint: rgba(251, 113, 133, 0.12);
+
+  --color-violet: #A78BFA;
+  --color-violet-tint: rgba(167, 139, 250, 0.12);
+
+  /* Borders & Surfaces */
+  --color-border: #263449;
+  --color-border-strong: #334663;
+  --header-bg: rgba(8, 13, 22, 0.94);
+  --map-frame-bg: #050911;
+
+  --badge-model-text: #DDD6FE;
+  --badge-verified-text: #6EE7B7;
+  --badge-uncertain-text: #FDE68A;
+  --badge-danger-text: #FECDD3;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -40,44 +49,49 @@
 
   --space-xs: 4px;
   --space-sm: 8px;
-  --space-md: 16px;
-  --space-lg: 24px;
+  --space-md: 14px;
+  --space-lg: 20px;
 
-  --focus-ring: 0 0 0 2px #0B0F19, 0 0 0 4px #06B6D4;
+  --focus-ring: 0 0 0 2px #080D16, 0 0 0 4px #22D3EE;
   --ease-signal: cubic-bezier(0.2, 0, 0, 1);
 }
 
 [data-theme="light"] {
-  --color-cyan: #0891B2;
-  --color-cyan-bright: #0E7490;
-  --color-cyan-tint: #ECFEFF;
-
-  --color-coral: #E11D48;
-  --color-coral-tint: #FFF1F2;
-  --color-lime: #4D7C0F;
-  --color-lime-tint: #F7FEE7;
-  --color-amber: #B45309;
-  --color-amber-tint: #FFFBEB;
-  --color-violet: #6D28D9;
-  --color-violet-tint: #F5F3FF;
-
   --color-ground: #F1F5F9;
-  --color-surface: #FFFFFF;
-  --color-elevated: #F8FAFC;
   --color-recessed: #E2E8F0;
+  --color-surface: #FFFFFF;
+  --color-surface-secondary: #F8FAFC;
+  --color-elevated: #EDF2F7;
 
   --color-ink-primary: #0F172A;
   --color-ink-secondary: #475569;
   --color-ink-muted: #64748B;
 
+  --color-cyan: #0891B2;
+  --color-cyan-bright: #0E7490;
+  --color-cyan-tint: rgba(8, 145, 178, 0.1);
+
+  --color-lime: #059669;
+  --color-lime-tint: rgba(5, 150, 105, 0.1);
+
+  --color-amber: #D97706;
+  --color-amber-tint: rgba(217, 119, 6, 0.1);
+
+  --color-coral: #E11D48;
+  --color-coral-tint: rgba(225, 29, 72, 0.1);
+
+  --color-violet: #6D28D9;
+  --color-violet-tint: rgba(109, 40, 217, 0.1);
+
   --color-border: #CBD5E1;
   --color-border-strong: #94A3B8;
-  --header-bg: rgba(255, 255, 255, 0.92);
+  --header-bg: rgba(248, 250, 252, 0.94);
+  --map-frame-bg: #E2E8F0;
 
   --badge-model-text: #5B21B6;
-  --badge-verified-text: #3F6212;
+  --badge-verified-text: #065F46;
   --badge-uncertain-text: #92400E;
-  --badge-danger-text: #BE123C;
+  --badge-danger-text: #9F1239;
 
   --focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #0891B2;
 }
