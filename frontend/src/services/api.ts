@@ -464,8 +464,11 @@ export const api = {
   analyzeExposure: (bbox: number[], exposure_geojson_path?: string) =>
     request<{
       status: string;
+      method?: string;
+      dataset_provenance?: string | null;
       reason?: string;
       affected_count: number | null;
+      population_field_available?: boolean;
       population_estimate: number | null;
       limitations: string[];
     }>("/exposure/analyze", {

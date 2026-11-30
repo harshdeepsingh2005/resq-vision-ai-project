@@ -10,3 +10,4 @@
 | 6 | Exposure Subsystem | Spatial intersection exposure service (`unavailable_no_dataset` when no local exposure file exists) |
 | 7 | Agent & RAG Upgrades | Typed `AgentNodeResult` classes, explicit LLM status, persistent RAG embedding metadata |
 | 8–10 | Integration, Tests & Final Report | Full pytest + Vite build + offline acceptance check + `FINAL_COMPLETION_REPORT.md` |
+

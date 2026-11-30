@@ -135,3 +135,4 @@ PROVIDER_REGISTRY: dict[str, SatelliteProvider] = {
     "gpm_imerg": GPMIMERGProvider(),
     "nasa_firms": NASAFIRMSProvider(),
 }
+

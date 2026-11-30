@@ -32,7 +32,10 @@ export const SatelliteImageryModule: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api.listSatelliteProviders().then((r) => setProviders(r.items)).catch(() => {});
+    api
+      .listSatelliteProviders()
+      .then((r) => setProviders(r.items))
+      .catch((err) => onError(err instanceof Error ? err.message : "Failed to load satellite providers."));
   }, []);
 
   const filtered = scenes.filter(

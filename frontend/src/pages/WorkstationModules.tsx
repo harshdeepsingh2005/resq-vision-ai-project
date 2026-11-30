@@ -95,6 +95,7 @@ export const VisionLabModule: React.FC<{
 }> = ({ datasets, ml }) => {
   const [dsVerify, setDsVerify] = useState<Record<string, { stage: string; valid: boolean; total_samples?: number }>>({});
   const [ckptVerify, setCkptVerify] = useState<{ maturity_state: string; weights_digest?: string; test_metrics?: Record<string, unknown> } | null>(null);
+  const [visionError, setVisionError] = useState<string | null>(null);
 
   return (
   <div>
@@ -102,6 +103,11 @@ export const VisionLabModule: React.FC<{
     <p className="page-subtitle">
       Deep Learning for Computer Vision workspace. Tracks dataset readiness, U-Net maturity state, checkpoints, and segmentation metrics without fabricated numbers.
     </p>
+    {visionError && (
+      <div role="alert" style={{ marginBottom: 12, padding: "8px 12px", background: "var(--color-coral-tint)", border: "1px solid var(--color-coral)", borderRadius: 6, color: "var(--badge-danger-text)" }}>
+        {visionError}
+      </div>
+    )}
 
     <div className="survey-grid-3" style={{ marginBottom: 16 }}>
       <div className="survey-panel">
@@ -125,8 +131,13 @@ export const VisionLabModule: React.FC<{
           className="btn btn-secondary"
           style={{ height: 28, marginTop: 8 }}
           onClick={async () => {
-            const res = await api.verifyCheckpoint();
-            setCkptVerify(res);
+            try {
+              setVisionError(null);
+              const res = await api.verifyCheckpoint();
+              setCkptVerify(res);
+            } catch (err) {
+              setVisionError(err instanceof Error ? err.message : "Checkpoint verification failed.");
+            }
           }}
         >
           Verify Checkpoint
@@ -175,8 +186,13 @@ export const VisionLabModule: React.FC<{
                   className="btn btn-secondary"
                   style={{ height: 26, padding: "2px 8px" }}
                   onClick={async () => {
-                    const res = await api.verifyDataset(d.id);
-                    setDsVerify((prev) => ({ ...prev, [d.id]: res }));
+                    try {
+                      setVisionError(null);
+                      const res = await api.verifyDataset(d.id);
+                      setDsVerify((prev) => ({ ...prev, [d.id]: res }));
+                    } catch (err) {
+                      setVisionError(err instanceof Error ? err.message : "Dataset verification failed.");
+                    }
                   }}
                 >
                   Verify

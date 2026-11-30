@@ -101,7 +101,17 @@ export const App: React.FC = () => {
   const [layers, setLayers] = useState<any[]>([]);
   const [resources, setResources] = useState<any[]>([]);
   const [audits, setAudits] = useState<any[]>([]);
-  const [exposureRes, setExposureRes] = useState<{ status: string; reason?: string; affected_count: number | null } | null>(null);
+  const [drawnAoiBbox, setDrawnAoiBbox] = useState<number[] | null>(null);
+  const [exposureRes, setExposureRes] = useState<{
+    status: string;
+    method?: string;
+    dataset_provenance?: string | null;
+    reason?: string;
+    affected_count: number | null;
+    population_field_available?: boolean;
+    population_estimate: number | null;
+    limitations: string[];
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -348,6 +358,7 @@ export const App: React.FC = () => {
                       setSelectedSceneId(id);
                       setInspectorOpen(true);
                     }}
+                    onAoiBboxChange={setDrawnAoiBbox}
                     height={500}
                   />
                 </div>
@@ -459,23 +470,36 @@ export const App: React.FC = () => {
                       <div style={{ fontSize: 12 }}>
                         <h4 className="section-title">Exposure &amp; Resources</h4>
                         <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
-                          Local layers: {layers.length} · Registered resources: {resources.length}. Population exposure is never invented without supporting datasets.
+                          Local layers: {layers.length} · Registered resources: {resources.length}. Requires a selected scene or drawn AOI.
                         </p>
                         <button
                           className="btn btn-secondary"
                           style={{ height: 28 }}
                           onClick={async () => {
-                            const bbox = activeScene?.bbox.length === 4 ? activeScene.bbox : [91.0, 26.0, 92.0, 27.0];
-                            const res = await api.analyzeExposure(bbox);
-                            setExposureRes(res);
+                            const bbox =
+                              drawnAoiBbox ?? (activeScene && activeScene.bbox.length === 4 ? activeScene.bbox : null);
+                            if (!bbox) {
+                              setErrorMsg("Select a satellite scene or draw an AOI polygon on the map before running exposure analysis.");
+                              return;
+                            }
+                            try {
+                              const res = await api.analyzeExposure(bbox);
+                              setExposureRes(res);
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : "Exposure analysis failed.");
+                            }
                           }}
                         >
                           Run Exposure Check
                         </button>
                         {exposureRes && (
-                          <div className="mono" style={{ fontSize: 11, marginTop: 8, color: "var(--color-amber)" }}>
-                            status: {exposureRes.status}
-                            {exposureRes.reason ? ` — ${exposureRes.reason}` : ""}
+                          <div className="mono" style={{ fontSize: 11, marginTop: 8, color: "var(--color-ink-secondary)", display: "flex", flexDirection: "column", gap: 3 }}>
+                            <div>status: <strong style={{ color: "var(--color-amber)" }}>{exposureRes.status}</strong></div>
+                            <div>method: {exposureRes.method ?? "N/A"}</div>
+                            <div>provenance: {exposureRes.dataset_provenance ?? "none"}</div>
+                            <div>affected_count: {exposureRes.affected_count ?? "unavailable"}</div>
+                            <div>population_field: {String(exposureRes.population_field_available ?? false)}</div>
+                            {exposureRes.reason && <div>note: {exposureRes.reason}</div>}
                           </div>
                         )}
                       </div>

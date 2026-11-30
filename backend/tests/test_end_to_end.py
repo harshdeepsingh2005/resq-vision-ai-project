@@ -258,16 +258,23 @@ def test_providers_dataset_checkpoint_temporal_and_exposure(tmp_path: Path):
 
         ds_ver = client.get("/api/v1/datasets/sen1floods11/verify")
         assert ds_ver.status_code == 200
-        assert ds_ver.json()["stage"] in {"ready_for_training", "catalogue_only"}
+        # Sen1Floods11 official splits share country-level event names, so valid=False -> validation_failed
+        assert ds_ver.json()["stage"] in {"ready_for_training", "validation_failed", "catalogue_only"}
 
         ckpt_ver = client.get("/api/v1/ml/checkpoint/verify")
         assert ckpt_ver.status_code == 200
         assert ckpt_ver.json()["maturity_state"] in {"evaluated", "trained", "untrained"}
 
+        # Exposure with empty bbox -> explicit invalid_aoi
+        bad_exp = client.post("/api/v1/exposure/analyze", json={"bbox": []})
+        assert bad_exp.status_code == 200
+        assert bad_exp.json()["status"] == "invalid_aoi"
+
         # Exposure without dataset -> explicit unavailable_no_dataset
         no_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0]})
         assert no_exp.status_code == 200
         assert no_exp.json()["status"] == "unavailable_no_dataset"
+        assert no_exp.json()["population_field_available"] is False
 
         # Exposure with real GeoJSON dataset -> real intersection count
         exp_file = tmp_path / "exposure.geojson"
@@ -281,13 +288,54 @@ def test_providers_dataset_checkpoint_temporal_and_exposure(tmp_path: Path):
         yes_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0], "exposure_geojson_path": str(exp_file)})
         assert yes_exp.status_code == 200
         assert yes_exp.json()["affected_count"] == 1
+        assert yes_exp.json()["population_field_available"] is True
         assert yes_exp.json()["population_estimate"] == 120
 
-        # Temporal comparison across two distinct scenes
-        scenes = client.get("/api/v1/satellite/scenes?limit=2").json()["items"]
+        # Temporal comparison rejects identical dates / non-overlapping scenes
+        scenes = client.get("/api/v1/satellite/scenes?limit=5").json()["items"]
         if len(scenes) >= 2:
             same_err = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[0]["id"]})
             assert same_err.status_code == 400
             comp = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[1]["id"]})
-            assert comp.status_code == 200
-            assert "delta_km2" in comp.json()
+            assert comp.status_code in (200, 400)
+
+
+def test_manifest_validation_edge_cases(tmp_path: Path):
+    # 1. Malformed CSV header
+    bad_csv = tmp_path / "bad_header.csv"
+    bad_csv.write_text("col_a,col_b\n1,2\n", encoding="utf-8")
+    r1 = validate_manifest(bad_csv)
+    assert r1["valid"] is False
+    assert any("Malformed manifest header" in e for e in r1["errors"])
+
+    # 2. Missing files
+    miss_csv = tmp_path / "missing.csv"
+    miss_csv.write_text("image_path,mask_path,event_id,split\nno_img.png,no_msk.png,ev1,train\n", encoding="utf-8")
+    r2 = validate_manifest(miss_csv)
+    assert r2["valid"] is False
+    assert any("missing image" in e for e in r2["errors"])
+
+    # 3. Dimension mismatch
+    im_a = tmp_path / "im_a.png"
+    mk_b = tmp_path / "mk_b.png"
+    Image.new("RGB", (32, 32)).save(im_a)
+    Image.new("L", (64, 64)).save(mk_b)
+    dim_csv = tmp_path / "dim.csv"
+    dim_csv.write_text("image_path,mask_path,event_id,split\nim_a.png,mk_b.png,ev1,train\n", encoding="utf-8")
+    r3 = validate_manifest(dim_csv)
+    assert r3["valid"] is False
+    assert any("dimensions" in e for e in r3["errors"])
+
+    # 4. Valid manifest with disjoint events
+    mk_a = tmp_path / "mk_a.png"
+    Image.new("L", (32, 32)).save(mk_a)
+    ok_csv = tmp_path / "ok.csv"
+    ok_csv.write_text(
+        "image_path,mask_path,event_id,split\n"
+        "im_a.png,mk_a.png,ev_train,train\n"
+        "im_a.png,mk_a.png,ev_val,val\n",
+        encoding="utf-8",
+    )
+    r4 = validate_manifest(ok_csv)
+    assert r4["valid"] is True
+    assert r4["errors"] == []

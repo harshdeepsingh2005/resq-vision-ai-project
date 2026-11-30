@@ -1,39 +1,32 @@
 # Final Completion Report — ResQ-Vision AI
 
 **Repository:** `https://github.com/harshdeepsingh2005/resq-vision-ai-project`  
-**Target Hardware:** MacBook Air M4, 16 GB unified memory, macOS
+**Target Hardware:** MacBook Air M4, 16 GB unified memory, 25 GiB free disk space
 
-## 1. What Was Already Implemented
-- FastAPI `/api/v1` backend with SQLAlchemy entities, incident CRUD, media upload validation, and audit logging.
-- Compact PyTorch U-Net trained and evaluated on the downloaded **Sen1Floods11 v1.1 HandLabeled** dataset (`446` Sentinel-1 SAR GeoTIFFs, `0.7838` test Mean IoU, `0.7742` flood Dice/F1).
-- 8-agent sequential workflow (`orchestrator.py`), local Markdown/PDF RAG (`knowledge_service.py`), and Markdown/JSON/PDF briefing report exports.
-- 11-module React + TypeScript workstation UI with Dark and Light themes.
+## 1. Blockers Resolved
+1. **Strict Dataset Verification (`ml/src/datasets/flood_dataset.py`, `routes.py`):** `validate_manifest` checks CSV header schema, file existence, `(H, W)` raster dimensions, and event-level split leakage. `/api/v1/datasets/{id}/verify` requires `report["valid"] is True` for `ready_for_training` and returns `validation_failed` otherwise.
+2. **Geodesic Area Calculations (`satellite_service.py`, `routes.py`):** Replaced nominal `10.0m` area math with `compute_geodesic_pixel_area_m2` reading `ModelPixelScaleTag` + `ModelTiepointTag` in `EPSG:4326` and adjusting longitude scale by `cos(lat_mid)`. Records `area_calculation_method: "geodesic_affine_epsg4326"`, `valid_coverage_pct`, and `nodata_pct`.
+3. **Exposure Analysis (`App.tsx`, `exposure_service.py`):** Removed hardcoded default bbox; requires a selected satellite scene or user-drawn AOI polygon (`invalid_aoi` otherwise). Displays `method`, `dataset_provenance`, `affected_count`, `population_field_available`, and `limitations`.
+4. **Temporal Comparison (`satellite_service.py`):** `compare_scenes_temporal` enforces distinct acquisition dates, matching CRS, valid WGS84 bounding-box overlap, matching pixel scales, matching raster dimensions, and `>0` valid overlapping pixels.
+5. **Frontend Error Handling:** Removed silent `.catch(() => {})` handlers across `SatelliteImageryModule.tsx`, `WorkstationModules.tsx`, and `App.tsx`.
 
-## 2. What Was Fixed
-- **MapLibre Lifecycle & Theme Stability (`GeospatialMap.tsx`):** Fixed map destruction/recreation on theme toggle by updating paint properties in-place via `map.setPaintProperty(...)`, preserving zoom, layers, AOIs, and measurements.
-- **Single-Overlay Bottleneck:** Replaced single `activeOverlay` state with a multi-layer `rasterLayers` stack supporting independent visibility and opacity per layer.
-- **`s1_change` Scientific Misnomer (`satellite_service.py`):** Renamed `VV - VH` to `s1_pol_diff` (dual-polarization difference) and implemented true multi-date temporal comparison (`POST /api/v1/satellite/compare`).
-- **Map Export (`routes.py`, `GeospatialMap.tsx`):** Added `db.flush()` before audit logging and included user-drawn AOI polygons, measurement lines, incident points, and satellite footprints in GeoJSON exports.
+## 2. Verification Results
+* **Backend / ML / Geospatial / Satellite / Safety Tests:**
+  * Command: `.venv/bin/python -m pytest -v backend/tests/test_end_to_end.py`
+  * Result: **8 passed, 0 failed in 2.49s**.
+* **Frontend TypeScript & Production Build:**
+  * Command: `cd frontend && npm run build` (`tsc -b && vite build`)
+  * Result: **Passed in 1.26s** (`dist/index.html`, CSS `81.23 kB`, JS `1,322.65 kB`).
+* **Local Assets Verified on Disk:**
+  * `ml/checkpoints/unet_flood_baseline.pt` (`7.4 MB`, digest `284e0a212a79e215`, test Mean IoU `0.7838`)
+  * `ml/data/raw/Sen1Floods11/v1.1/` (`446` S1Hand + `446` LabelHand GeoTIFFs)
+  * `frontend/public/geo/` (`ne_110m_land.geojson` 232K, `ne_110m_countries.geojson` 709K, `ne_110m_lakes.geojson` 27K, `ne_110m_rivers.geojson` 53K)
+* **Local Ollama & RAG:** `qwen2.5-coder:7b-instruct-q4_K_M` (`4.7 GB`) is installed locally; inside the network-isolated sandbox, `orchestrator.py` cleanly used and reported `llm_status: "deterministic_fallback_used"` and `knowledge_service.py` used local TF-IDF retrieval.
 
-## 3. What Was Newly Implemented
-- **Offline Natural Earth 1:110m Basemap (`frontend/public/geo/`):** Bundled `ne_110m_land.geojson`, `ne_110m_countries.geojson`, `ne_110m_lakes.geojson`, and `ne_110m_rivers.geojson` (~1.02 MB, Public Domain) with zero external tile requests.
-- **Multi-Vertex AOI Polygon Drawing:** Click-to-draw polygon vertices, undo/clear, spherical geodesic area (`km²`) and perimeter (`km`), `localStorage` persistence, and GeoJSON export.
-- **Multi-Satellite Provider Abstraction (`providers.py`):** Independent provider adapters for Sentinel-1, Sentinel-2, Landsat 8/9, Copernicus DEM, NASA GPM IMERG, and NASA FIRMS (`GET /api/v1/satellite/providers`).
-- **Georeferenced GeoTIFF Mask Export (`save_georeferenced_mask_tif`):** Preserves `ModelPixelScaleTag` and `ModelTiepointTag` in exported segmentation `.tif` masks (`GET /api/v1/satellite/products/{id}/geotiff`).
-- **Dataset & Checkpoint Verification:** `GET /api/v1/datasets/{id}/verify` and `GET /api/v1/ml/checkpoint/verify`.
-- **Exposure Analysis (`exposure_service.py`):** `POST /api/v1/exposure/analyze` performs spatial bounding-box intersections on local GeoJSON exposure files and returns `unavailable_no_dataset` when absent.
-- **RAG & LLM Status Transparency:** `get_rag_status` and explicit `llm_status` (`inference_successful` vs `deterministic_fallback_used`).
-
-## 4. Test & Build Results
-- **Backend / ML / Geospatial / Satellite / Safety Tests:**
-  - Command: `.venv/bin/python -m pytest -v backend/tests/test_end_to_end.py`
-  - Result: **7 passed, 0 failed in 2.25s**.
-- **Frontend TypeScript & Production Build:**
-  - Command: `cd frontend && npm run build` (`tsc -b && vite build`)
-  - Result: **Passed** (`dist/index.html`, CSS `81.23 kB`, JS `1,316.65 kB`).
-- **Offline Acceptance:** Verified inside sandboxed environment with zero network access: pytest suite, static Natural Earth GeoJSON basemap assets, Sentinel-1 GeoTIFF rendering, U-Net inference, RAG retrieval, 8-agent workflow, SQLite persistence, and PDF/JSON/MD/GeoJSON exports all passed.
-
-## 5. Missing External Assets (Optional / Future)
-- `FloodNet` (`v1.0`) and `Landslide4Sense` (`v1.0`) remain `not_downloaded` per user instruction.
-- Local Sentinel-2, Landsat 8/9, Copernicus DEM, GPM IMERG, and population/infrastructure GeoJSON files are not bundled in the repository; the application displays explicit unavailable/awaiting-data states until imported.
-- `ollama pull nomic-embed-text` is optional if dense vector embeddings are desired alongside TF-IDF.
+## 3. Exact Startup Commands
+```bash
+. .venv/bin/activate
+./scripts/run_dev.sh
+```
+- Frontend: `http://localhost:5173`
+- Backend API: `http://127.0.0.1:8000/docs`

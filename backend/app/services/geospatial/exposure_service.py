@@ -14,12 +14,30 @@ def analyze_exposure(
     exposure_geojson_path: Path | None = None,
 ) -> dict[str, Any]:
     """Intersect flood bounding box with an optional local GeoJSON exposure dataset."""
+    if len(flood_bbox) != 4:
+        return {
+            "status": "invalid_aoi",
+            "method": "geojson_bbox_intersection",
+            "dataset_provenance": None,
+            "reason": "A valid 4-element [minLon, minLat, maxLon, maxLat] scene bbox or drawn AOI is required.",
+            "affected_features": [],
+            "affected_count": None,
+            "population_field_available": False,
+            "population_estimate": None,
+            "limitations": [
+                "Select a satellite scene or draw a multi-vertex AOI polygon on the map before running exposure analysis."
+            ],
+        }
+
     if exposure_geojson_path is None or not exposure_geojson_path.exists():
         return {
             "status": "unavailable_no_dataset",
+            "method": "geojson_bbox_intersection",
+            "dataset_provenance": None,
             "reason": "No local population, building, road, or critical-infrastructure GeoJSON dataset is loaded.",
             "affected_features": [],
             "affected_count": None,
+            "population_field_available": False,
             "population_estimate": None,
             "limitations": [
                 "Exposure counts are omitted when supporting spatial datasets are absent.",
@@ -67,8 +85,10 @@ def analyze_exposure(
 
     return {
         "status": "completed",
-        "dataset_path": str(exposure_geojson_path),
+        "method": "geojson_bbox_intersection",
+        "dataset_provenance": str(exposure_geojson_path),
         "affected_count": len(affected),
+        "population_field_available": has_pop_field,
         "population_estimate": pop_sum if has_pop_field else None,
         "affected_features": affected[:50],
         "limitations": [
@@ -76,3 +96,4 @@ def analyze_exposure(
             "Do not treat intersecting roads as safe or passable.",
         ],
     }
+

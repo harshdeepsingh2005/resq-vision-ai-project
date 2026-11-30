@@ -5,3 +5,4 @@
 3. **Theme Switch Map Reset:** Changing `theme` in `GeospatialMap.tsx` destroys and recreates the `maplibregl.Map` instance, losing active AOI/measurement geometries and needing explicit layer restoration.
 4. **PNG-Only CV Export:** CV segmentation exports PNG overlays without a companion georeferenced `.tif` mask preserving `ModelPixelScaleTag` and `ModelTiepointTag`.
 5. **RAG Embedding Persistence:** `sync_knowledge_corpus` leaves `embedding_json=[]` and does not record `embedding_model` or `vector_retrieval_available` status.
+

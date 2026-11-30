@@ -68,6 +68,7 @@ from backend.app.services.reports.report_service import (
 from backend.app.services.satellite.providers import PROVIDER_REGISTRY
 from backend.app.services.satellite.satellite_service import (
     compare_scenes_temporal,
+    compute_geodesic_pixel_area_m2,
     render_s1_raster_product,
     save_georeferenced_mask_tif,
 )
@@ -934,10 +935,12 @@ def segment_satellite_scene(
     )
     flood_cls = next((c for c in prediction["predictions"]["classes"] if c["label"] == "flood_water"), {})
     frac = float(flood_cls.get("pixel_fraction", 0.0))
+    geo_px = compute_geodesic_pixel_area_m2(tif_path)
+    pixel_area_m2 = geo_px["pixel_area_m2"]
     w = int(scene.metadata_json.get("width", 512))
     h = int(scene.metadata_json.get("height", 512))
-    total_area_km2 = (w * h * (scene.resolution_m ** 2)) / 1_000_000.0
-    est_area_km2 = round(frac * total_area_km2, 4)
+    total_area_km2 = (w * h * pixel_area_m2) / 1_000_000.0 if pixel_area_m2 else None
+    est_area_km2 = round(frac * total_area_km2, 4) if total_area_km2 is not None else None
 
     # Save companion georeferenced GeoTIFF binary mask preserving source affine tags
     tif_key = f"sat_unet_{scene.id}_{uuid.uuid4().hex[:6]}.tif"
@@ -971,6 +974,8 @@ def segment_satellite_scene(
         "bbox": product.bbox_json,
         "crs": product.crs,
         "estimated_flood_area_km2": est_area_km2,
+        "area_calculation_method": geo_px["method"],
+        "pixel_area_m2": pixel_area_m2,
         "prediction": prediction,
     }
 
@@ -1030,7 +1035,12 @@ def verify_dataset_integrity(dataset_id: str, db: Session = Depends(get_db)) -> 
     if not ds.manifest_path or not Path(ds.manifest_path).exists():
         return {"dataset_id": dataset_id, "stage": "catalogue_only", "valid": False, "errors": ["No manifest on disk."]}
     report = validate_manifest(Path(ds.manifest_path))
-    stage = "ready_for_training" if report["total_samples"] > 0 and not any("missing" in e for e in report["errors"]) else "manifest_exists"
+    if report["valid"] is True:
+        stage = "ready_for_training"
+    elif any("missing" in e for e in report["errors"]):
+        stage = "manifest_exists"
+    else:
+        stage = "validation_failed"
     return {"dataset_id": dataset_id, "stage": stage, **report}
 
 

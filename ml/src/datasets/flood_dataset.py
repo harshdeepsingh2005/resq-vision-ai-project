@@ -115,17 +115,44 @@ def load_manifest(manifest_path: Path, split: str | None = None) -> list[Manifes
     return samples
 
 
+def _read_hw(path: Path) -> tuple[int, int]:
+    if path.suffix.lower() in {".tif", ".tiff"}:
+        with tifffile.TiffFile(str(path)) as tif:
+            shape = tif.pages[0].shape
+            return (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
+    with Image.open(path) as img:
+        w, h = img.size
+        return (h, w)
+
+
 def validate_manifest(manifest_path: Path) -> dict[str, Any]:
-    """Validate file existence, image/mask dimension alignment, and event-split leakage."""
+    """Validate CSV schema, file existence, image/mask dimensions, and event-split leakage."""
+    errors: list[str] = []
+    if not manifest_path.exists():
+        return {"valid": False, "total_samples": 0, "split_counts": {}, "event_leakage_detected": False, "errors": ["Manifest file not found."]}
+
+    with manifest_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        required_cols = {"image_path", "mask_path", "event_id", "split"}
+        if not reader.fieldnames or not required_cols.issubset(set(reader.fieldnames)):
+            return {
+                "valid": False,
+                "total_samples": 0,
+                "split_counts": {},
+                "event_leakage_detected": False,
+                "errors": [f"Malformed manifest header; required columns: {sorted(required_cols)}"],
+            }
+
     samples = load_manifest(manifest_path)
     split_events: dict[str, set[str]] = {"train": set(), "val": set(), "test": set()}
-    errors: list[str] = []
     split_counts: dict[str, int] = {"train": 0, "val": 0, "test": 0}
 
     for idx, sample in enumerate(samples):
-        split_counts[sample.split] = split_counts.get(sample.split, 0) + 1
-        if sample.split in split_events:
-            split_events[sample.split].add(sample.event_id)
+        if sample.split not in split_events:
+            errors.append(f"Row {idx}: invalid split '{sample.split}'")
+            continue
+        split_counts[sample.split] += 1
+        split_events[sample.split].add(sample.event_id)
 
         if not sample.image_path.exists():
             errors.append(f"Row {idx}: missing image {sample.image_path}")
@@ -133,6 +160,14 @@ def validate_manifest(manifest_path: Path) -> dict[str, Any]:
         if not sample.mask_path.exists():
             errors.append(f"Row {idx}: missing mask {sample.mask_path}")
             continue
+
+        try:
+            img_hw = _read_hw(sample.image_path)
+            msk_hw = _read_hw(sample.mask_path)
+            if img_hw != msk_hw:
+                errors.append(f"Row {idx}: image dimensions {img_hw} != mask dimensions {msk_hw}")
+        except Exception as exc:
+            errors.append(f"Row {idx}: unreadable raster ({exc})")
 
     leakage = (
         (split_events["train"] & split_events["val"])
@@ -143,7 +178,7 @@ def validate_manifest(manifest_path: Path) -> dict[str, Any]:
         errors.append(f"Event leakage detected across splits: {sorted(leakage)}")
 
     return {
-        "valid": len(errors) == 0,
+        "valid": len(errors) == 0 and len(samples) > 0,
         "total_samples": len(samples),
         "split_counts": split_counts,
         "event_leakage_detected": len(leakage) > 0,

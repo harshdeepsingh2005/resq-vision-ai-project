@@ -24,6 +24,7 @@ interface Props {
   onChangeRasterOpacity: (id: string, opacity: number) => void;
   onSelectIncident: (id: string) => void;
   onSelectScene: (id: string) => void;
+  onAoiBboxChange?: (bbox: number[] | null) => void;
   height?: number | string;
 }
 
@@ -70,6 +71,7 @@ export const GeospatialMap: React.FC<Props> = ({
   onChangeRasterOpacity,
   onSelectIncident,
   onSelectScene,
+  onAoiBboxChange,
   height = 500,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -108,6 +110,15 @@ export const GeospatialMap: React.FC<Props> = ({
       localStorage.setItem("resq_aoi_pts", JSON.stringify(aoiPts));
     } catch {
       // ignore storage errors
+    }
+    if (onAoiBboxChange) {
+      if (aoiPts.length >= 3) {
+        const xs = aoiPts.map((p) => p[0]);
+        const ys = aoiPts.map((p) => p[1]);
+        onAoiBboxChange([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      } else {
+        onAoiBboxChange(null);
+      }
     }
   }, [aoiPts]);
 

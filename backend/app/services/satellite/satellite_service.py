@@ -17,6 +17,34 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.models.entities import RasterProcessingJob, RasterProduct, SatelliteScene
+from backend.app.services.geospatial.geo_service import bbox_intersects
+
+
+def compute_geodesic_pixel_area_m2(tif_path: Path) -> dict[str, Any]:
+    """Compute true pixel area in m^2 from GeoTIFF affine scale & tiepoint tags (EPSG:4326)."""
+    with tifffile.TiffFile(str(tif_path)) as tif:
+        page = tif.pages[0]
+        shape = page.shape
+        height, width = (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
+        scale_tag = page.tags.get("ModelPixelScaleTag")
+        tie_tag = page.tags.get("ModelTiepointTag")
+        if not scale_tag or not tie_tag:
+            return {"verified": False, "pixel_area_m2": None, "method": "unverified_no_georef", "sx": None, "sy": None}
+        sx, sy = float(scale_tag.value[0]), float(scale_tag.value[1])
+        lat_max = float(tie_tag.value[4])
+        lat_min = lat_max - height * sy
+        lat_mid = (lat_min + lat_max) / 2.0
+        dy_m = sy * 111_320.0
+        dx_m = sx * 111_320.0 * math.cos(math.radians(lat_mid))
+        return {
+            "verified": True,
+            "pixel_area_m2": round(dx_m * dy_m, 4),
+            "method": "geodesic_affine_epsg4326",
+            "sx": sx,
+            "sy": sy,
+            "width": width,
+            "height": height,
+        }
 
 
 def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
@@ -167,11 +195,18 @@ def render_s1_raster_product(
     else:
         raise ValueError(f"Unsupported Sentinel-1 preset: {preset}")
 
+    geo_px = compute_geodesic_pixel_area_m2(tif_path)
+    pixel_area_m2 = geo_px["pixel_area_m2"]
     total_px = int(vv.size)
     valid_px = int(np.sum(~np.isnan(vv)))
     nodata_px = total_px - valid_px
-    pixel_area_m2 = float(scene.resolution_m ** 2)
-    total_mapped_km2 = round(valid_px * pixel_area_m2 / 1_000_000.0, 4)
+    total_mapped_km2 = round(valid_px * pixel_area_m2 / 1_000_000.0, 4) if pixel_area_m2 else None
+
+    if preset == "s1_water_thresh" and pixel_area_m2 is not None:
+        thresh = float(scene.metadata_json.get("vh_thresh_db") or -20.0)
+        valid = ~np.isnan(vh)
+        water = valid & (vh <= thresh)
+        area_km2 = round(float(np.sum(water)) * pixel_area_m2 / 1_000_000.0, 4)
 
     product = RasterProduct(
         scene_id=scene.id,
@@ -184,6 +219,7 @@ def render_s1_raster_product(
         metadata_json={
             "contrast": contrast,
             "brightness": brightness,
+            "area_calculation_method": geo_px["method"],
             "pixel_area_m2": pixel_area_m2,
             "total_mapped_area_km2": total_mapped_km2,
             "valid_coverage_pct": round(100.0 * valid_px / max(total_px, 1), 2),
@@ -278,9 +314,24 @@ def save_georeferenced_mask_tif(source_tif: Path, binary_mask: np.ndarray, out_t
 
 
 def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScene) -> dict[str, Any]:
-    """Compare two aligned Sentinel-1 scenes across acquisition dates for water expansion/contraction."""
+    """Compare two spatially aligned Sentinel-1 scenes across distinct acquisition dates."""
     if pre_scene.id == post_scene.id:
         raise ValueError("Temporal comparison requires two distinct observations.")
+    if pre_scene.acquisition_at == post_scene.acquisition_at:
+        raise ValueError(f"Scenes share identical acquisition date ({pre_scene.acquisition_at}); select distinct dates.")
+    if pre_scene.crs != post_scene.crs or pre_scene.crs == "Unknown":
+        raise ValueError(f"Incompatible or unknown CRS ({pre_scene.crs} vs {post_scene.crs}).")
+    if len(pre_scene.bbox_json) != 4 or len(post_scene.bbox_json) != 4:
+        raise ValueError("Both scenes must have valid 4-element WGS84 bounding boxes.")
+    if not bbox_intersects(pre_scene.bbox_json, post_scene.bbox_json):
+        raise ValueError("Selected scenes do not spatially overlap; temporal comparison rejected.")
+
+    pre_geo = compute_geodesic_pixel_area_m2(Path(pre_scene.file_path))
+    post_geo = compute_geodesic_pixel_area_m2(Path(post_scene.file_path))
+    if not pre_geo["verified"] or not post_geo["verified"]:
+        raise ValueError("Both scenes must carry verified GeoTIFF affine tags.")
+    if abs(pre_geo["sx"] - post_geo["sx"]) > 1e-7 or abs(pre_geo["sy"] - post_geo["sy"]) > 1e-7:
+        raise ValueError("Pixel scales differ between scenes; resample/align before comparing.")
 
     pre_arr = tifffile.imread(pre_scene.file_path)
     post_arr = tifffile.imread(post_scene.file_path)
@@ -294,10 +345,14 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
     post_thresh = float(post_scene.metadata_json.get("vh_thresh_db") or -20.0)
 
     valid = (~np.isnan(pre_vh)) & (~np.isnan(post_vh))
+    valid_count = int(np.sum(valid))
+    if valid_count == 0:
+        raise ValueError("No valid overlapping pixels between scenes (100% NoData).")
+
     pre_water = valid & (pre_vh <= pre_thresh)
     post_water = valid & (post_vh <= post_thresh)
 
-    px_km2 = (pre_scene.resolution_m ** 2) / 1_000_000.0
+    px_km2 = float(pre_geo["pixel_area_m2"]) / 1_000_000.0
     pre_km2 = float(np.sum(pre_water)) * px_km2
     post_km2 = float(np.sum(post_water)) * px_km2
     new_water_km2 = float(np.sum(post_water & ~pre_water)) * px_km2
@@ -308,7 +363,9 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
         "pre_acquisition_at": pre_scene.acquisition_at,
         "post_scene_id": post_scene.id,
         "post_acquisition_at": post_scene.acquisition_at,
-        "valid_pixels": int(np.sum(valid)),
+        "crs": pre_scene.crs,
+        "area_calculation_method": pre_geo["method"],
+        "valid_pixels": valid_count,
         "pre_water_km2": round(pre_km2, 4),
         "post_water_km2": round(post_km2, 4),
         "delta_km2": round(post_km2 - pre_km2, 4),

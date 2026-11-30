@@ -26,3 +26,4 @@
 4. **Agent & RAG Architecture (`orchestrator.py`, `knowledge_service.py`):**
    - `KnowledgeChunk.embedding_json` is populated as `[]` on sync and needs persistent Ollama embedding metadata + explicit `vector_retrieval_available` status.
    - Agent orchestrator needs explicit node objects with typed `AgentNodeResult` and clear LLM runtime status (`model_installed`, `runtime_reachable`, `inference_successful`, `deterministic_fallback_used`).
+

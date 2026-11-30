@@ -6,3 +6,4 @@
 - **Storage Footprint:** ~1.02 MB total in `frontend/public/geo/`.
 - **Coverage & Resolution:** Global at 1:110,000,000 scale (`EPSG:4326`). Suitable for continental/regional situational awareness and AOI framing; **not** street-level or local road-network resolution.
 - **Offline Guarantee:** Served directly as static assets from Vite / local build (`dist/geo/`); zero external tile server requests at runtime.
+
