@@ -17,6 +17,10 @@ from backend.app.services.rag.knowledge_service import sync_knowledge_corpus
 
 
 def _seed_dataset_catalogue(db) -> None:
+    stale = db.get(Dataset, "worldfloods")
+    if stale is not None:
+        db.delete(stale)
+
     defaults = [
         Dataset(
             id="sen1floods11",
@@ -27,34 +31,51 @@ def _seed_dataset_catalogue(db) -> None:
             modality="sar_dual_pol",
             classes_json=["background", "flood_water"],
             status="not_downloaded",
-            notes="Primary flood-extent segmentation dataset (Sentinel-1 SAR + Sentinel-2). Download locally to train.",
+            notes="Must download (Primary MVP): Flood segmentation using satellite imagery (~1.7 GB benchmark).",
         ),
         Dataset(
             id="floodnet",
             name="FloodNet",
-            version="2021",
+            version="v1.0",
             source_url="https://github.com/BinaLab/FloodNet-Supervised_v1.0",
             licence="Academic Research Licence (verify terms)",
             modality="rgb",
-            classes_json=["background", "flooded_building", "flooded_road", "water"],
+            classes_json=[
+                "background",
+                "building_flooded",
+                "building_non_flooded",
+                "road_flooded",
+                "road_non_flooded",
+                "water",
+                "tree",
+                "vehicle",
+                "pool",
+                "grass",
+            ],
             status="not_downloaded",
-            notes="Secondary high-resolution UAV post-flood imagery dataset.",
+            notes="Second priority: Drone imagery for flooded buildings, roads and water (2,343 images, 10 semantic classes).",
         ),
         Dataset(
-            id="worldfloods",
-            name="WorldFloods",
+            id="landslide4sense",
+            name="Landslide4Sense",
             version="v1.0",
-            source_url="https://github.com/spaceml-org/ml4floods",
-            licence="CC BY-NC 4.0 (verify terms)",
-            modality="multispectral_rgb",
-            classes_json=["land", "water", "cloud"],
+            source_url="https://zenodo.org/records/10463239",
+            licence="CC BY 4.0 (verify Zenodo terms)",
+            modality="multispectral_sar_dem",
+            classes_json=["background", "landslide"],
             status="not_downloaded",
-            notes="Optional external validation dataset for cross-region generalisation.",
+            notes="Optional expansion: Landslide segmentation using multispectral imagery (~3.1 GB compressed).",
         ),
     ]
     for ds in defaults:
-        if db.get(Dataset, ds.id) is None:
+        existing = db.get(Dataset, ds.id)
+        if existing is None:
             db.add(ds)
+        else:
+            existing.notes = ds.notes
+            existing.classes_json = ds.classes_json
+            existing.source_url = ds.source_url
+            existing.modality = ds.modality
     db.commit()
 
 
@@ -77,7 +98,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -103,7 +103,8 @@ def test_end_to_end_workstation_8_agents_and_exports():
 
         ds_res = client.get("/api/v1/datasets")
         assert ds_res.status_code == 200
-        assert any(d["id"] == "sen1floods11" for d in ds_res.json()["items"])
+        ds_ids = {d["id"] for d in ds_res.json()["items"]}
+        assert ds_ids == {"sen1floods11", "floodnet", "landslide4sense"}
 
         # Upload GeoJSON layer & register resource
         geo_res = client.post(
