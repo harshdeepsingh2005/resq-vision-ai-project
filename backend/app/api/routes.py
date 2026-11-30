@@ -53,6 +53,7 @@ from backend.app.schemas.contracts import (
     ReportCreate,
 )
 from backend.app.services.agents.orchestrator import run_assessment_workflow
+from backend.app.services.geospatial.exposure_service import analyze_exposure
 from backend.app.services.geospatial.geo_service import (
     inspect_geopackage,
     inspect_tiff_metadata,
@@ -64,7 +65,13 @@ from backend.app.services.reports.report_service import (
     render_simple_pdf,
     write_json_report,
 )
-from backend.app.services.satellite.satellite_service import render_s1_raster_product
+from backend.app.services.satellite.providers import PROVIDER_REGISTRY
+from backend.app.services.satellite.satellite_service import (
+    compare_scenes_temporal,
+    render_s1_raster_product,
+    save_georeferenced_mask_tif,
+)
+from ml.src.datasets.flood_dataset import validate_manifest
 from backend.app.services.storage import MediaValidationError, validate_and_store_image
 from ml.src.inference.predictor import MODEL_NAME, MODEL_VERSION, FloodSegmentationPredictor
 
@@ -932,6 +939,17 @@ def segment_satellite_scene(
     total_area_km2 = (w * h * (scene.resolution_m ** 2)) / 1_000_000.0
     est_area_km2 = round(frac * total_area_km2, 4)
 
+    # Save companion georeferenced GeoTIFF binary mask preserving source affine tags
+    tif_key = f"sat_unet_{scene.id}_{uuid.uuid4().hex[:6]}.tif"
+    tif_out_path = settings.overlay_dir / tif_key
+    import numpy as _np
+    from PIL import Image as _Image
+    with _Image.open(out_path) as ov_im:
+        ov_arr = _np.asarray(ov_im.convert("RGBA"))
+        # Cyan overlay pixels have alpha > 0 and blue > 150
+        bin_mask = ((ov_arr[:, :, 3] > 0) & (ov_arr[:, :, 2] > 150)).astype(_np.uint8)
+    save_georeferenced_mask_tif(tif_path, bin_mask, tif_out_path)
+
     product = RasterProduct(
         scene_id=scene.id,
         product_type="unet_flood_segmentation",
@@ -940,7 +958,7 @@ def segment_satellite_scene(
         bbox_json=scene.bbox_json,
         crs=scene.crs,
         area_km2=est_area_km2,
-        metadata_json={"prediction": prediction},
+        metadata_json={"prediction": prediction, "geotiff_key": tif_key},
     )
     db.add(product)
     db.flush()
@@ -949,11 +967,100 @@ def segment_satellite_scene(
     return {
         "product_id": product.id,
         "image_url": f"/api/v1/satellite/products/{product.id}/image",
+        "geotiff_url": f"/api/v1/satellite/products/{product.id}/geotiff",
         "bbox": product.bbox_json,
         "crs": product.crs,
         "estimated_flood_area_km2": est_area_km2,
         "prediction": prediction,
     }
+
+
+@router.get("/satellite/products/{product_id}/geotiff")
+def get_satellite_product_geotiff(product_id: str, db: Session = Depends(get_db)):
+    prod = db.get(RasterProduct, product_id)
+    if not prod:
+        raise HTTPException(status_code=404, detail="Raster product not found.")
+    tif_key = prod.metadata_json.get("geotiff_key")
+    if not tif_key:
+        raise HTTPException(status_code=404, detail="No GeoTIFF export available for this product.")
+    path = settings.overlay_dir / tif_key
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="GeoTIFF file missing on disk.")
+    return FileResponse(path, media_type="image/tiff", filename=tif_key)
+
+
+@router.get("/satellite/providers")
+def list_satellite_providers() -> dict:
+    return {
+        "items": [
+            {
+                "provider_id": p.capability().provider_id,
+                "platform": p.capability().platform,
+                "sensor": p.capability().sensor,
+                "supported_presets": list(p.capability().supported_presets),
+                "licence": p.capability().licence,
+                "offline_ready": p.capability().offline_ready,
+                "notes": p.capability().notes,
+            }
+            for p in PROVIDER_REGISTRY.values()
+        ]
+    }
+
+
+@router.post("/satellite/compare")
+def compare_satellite_scenes(
+    payload: dict,
+    db: Session = Depends(get_db),
+) -> dict:
+    pre = db.get(SatelliteScene, str(payload.get("pre_scene_id", "")))
+    post = db.get(SatelliteScene, str(payload.get("post_scene_id", "")))
+    if not pre or not post:
+        raise HTTPException(status_code=404, detail="Both pre_scene_id and post_scene_id must exist.")
+    try:
+        return compare_scenes_temporal(pre, post)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/datasets/{dataset_id}/verify")
+def verify_dataset_integrity(dataset_id: str, db: Session = Depends(get_db)) -> dict:
+    ds = db.get(Dataset, dataset_id)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    if not ds.manifest_path or not Path(ds.manifest_path).exists():
+        return {"dataset_id": dataset_id, "stage": "catalogue_only", "valid": False, "errors": ["No manifest on disk."]}
+    report = validate_manifest(Path(ds.manifest_path))
+    stage = "ready_for_training" if report["total_samples"] > 0 and not any("missing" in e for e in report["errors"]) else "manifest_exists"
+    return {"dataset_id": dataset_id, "stage": stage, **report}
+
+
+@router.get("/ml/checkpoint/verify")
+def verify_checkpoint_integrity() -> dict:
+    import hashlib
+    ckpt_path = settings.ml_checkpoint_path
+    if not ckpt_path.exists():
+        return {"exists": False, "valid": False, "maturity_state": "untrained", "reason": "Checkpoint file not found."}
+    digest = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()[:16]
+    payload = torch.load(ckpt_path, map_location="cpu")
+    has_weights = "model_state_dict" in payload
+    has_eval = bool(payload.get("test_metrics") or payload.get("val_metrics"))
+    return {
+        "exists": True,
+        "valid": has_weights,
+        "checkpoint_path": str(ckpt_path),
+        "weights_digest": digest,
+        "maturity_state": "evaluated" if has_eval else ("trained" if has_weights else "untrained"),
+        "dataset_provenance": payload.get("dataset_provenance", "unknown"),
+        "test_metrics": payload.get("test_metrics", {}),
+    }
+
+
+@router.post("/exposure/analyze")
+def run_exposure_analysis(payload: dict) -> dict:
+    bbox = payload.get("bbox", [])
+    path_str = payload.get("exposure_geojson_path")
+    exp_path = Path(path_str) if path_str else None
+    return analyze_exposure(bbox, exp_path)
 
 
 @router.get("/satellite/products/{product_id}/image")

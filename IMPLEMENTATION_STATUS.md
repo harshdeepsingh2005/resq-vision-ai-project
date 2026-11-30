@@ -10,3 +10,4 @@
 ## Missing External Assets (Honest Disclosure)
 - **Flood Dataset & Trained Weights:** `Sen1Floods11` / `FloodNet` / `WorldFloods` are not downloaded in the repository, and `ml/checkpoints/unet_flood_baseline.pt` has not been trained yet. The system explicitly labels CV predictions as `untrained` until you train on a real dataset.
 - **Local Ollama Embedding Model:** `qwen2.5-coder:7b-instruct-q4_K_M` is installed locally; if `nomic-embed-text` is not pulled, RAG automatically uses local TF-IDF retrieval without error.
+

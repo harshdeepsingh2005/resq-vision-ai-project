@@ -14,3 +14,4 @@ Open `http://localhost:5173`. Toggle Dark/Light mode in the top header as needed
 4. **Geospatial Intelligence:** Open module **3. Geospatial Intel** to upload a local `.geojson`, `.gpkg`, or `.tif` layer and inspect its CRS and bounding box.
 5. **AI Assessment (8 Agents):** Click **Run 8-Agent Assessment** in the incident header, then open the **AI Assessment** tab to expand each of the 8 executed agent nodes, inspect provenance-tagged evidence items, and review retrieved RAG citations.
 6. **Human Review & Report Export:** Click **Approve Assessment** → **Generate Report Draft**, then open **Reports** to approve the report and export **PDF**, **JSON**, or **Markdown**.
+

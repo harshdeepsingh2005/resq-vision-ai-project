@@ -18,3 +18,4 @@
 | 10-Module Workstation UI + Dark/Light Theme | Missing | Only 3-section dark UI exists |
 | Split-Panel Investigation Workspace | Partially implemented | 7 flat tabs exist; lacks resizable/3-column investigation layout |
 | System Administration (Storage, Memory, Hardware, Logs) | Missing | Only `/api/v1/health` exists |
+

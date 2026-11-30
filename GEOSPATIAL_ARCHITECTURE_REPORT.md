@@ -12,3 +12,4 @@
 ## 2. Target Architecture
 - **Frontend Map Engine:** `maplibre-gl` (`>=4.7.0`) using a 100% offline local GeoJSON basemap + GeoJSON vector overlays + GeoTIFF-georeferenced PNG image sources (`image` source type in MapLibre with exact `[topLeft, topRight, bottomRight, bottomLeft]` WGS84 coordinates).
 - **Backend Raster Engine:** Pure NumPy + `tifffile` + Pillow (`satellite_service.py`), extracting exact GeoTIFF affine bounds from `ModelTiepointTag` & `ModelPixelScaleTag` and serving derived raster previews and GeoJSON exports locally without GDAL/SNAP bloat or external network calls.
+

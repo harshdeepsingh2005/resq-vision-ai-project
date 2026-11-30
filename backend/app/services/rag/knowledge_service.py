@@ -128,20 +128,38 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
                     sections = _chunk_markdown_by_section(doc_path.read_text(encoding="utf-8"))
 
                 for idx, (section, content) in enumerate(sections):
+                    emb = try_ollama_embedding(f"{section}\n{content}") or []
                     chunk = KnowledgeChunk(
                         id=f"{source_id}::chunk-{idx}",
                         source_id=source_id,
                         chunk_index=idx,
                         section=section,
                         content=content,
-                        embedding_json=[],
-                        metadata_json={"hazard_type": source.hazard_type, "region": source.region},
+                        embedding_json=emb,
+                        metadata_json={
+                            "hazard_type": source.hazard_type,
+                            "region": source.region,
+                            "embedding_model": settings.ollama_embed_model if emb else None,
+                        },
                     )
                     db.add(chunk)
                     ingested += 1
 
     db.commit()
     return ingested
+
+
+def get_rag_status(db: Session) -> dict[str, Any]:
+    """Report actual persisted embedding coverage and vector retrieval readiness."""
+    chunks = db.query(KnowledgeChunk).all()
+    embedded = sum(1 for c in chunks if c.embedding_json and len(c.embedding_json) > 0)
+    return {
+        "total_chunks": len(chunks),
+        "embedded_chunks": embedded,
+        "vector_retrieval_available": embedded > 0,
+        "lexical_retrieval_available": len(chunks) > 0,
+        "embedding_model": settings.ollama_embed_model,
+    }
 
 
 def search_guidance(

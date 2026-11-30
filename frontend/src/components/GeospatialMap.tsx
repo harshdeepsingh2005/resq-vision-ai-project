@@ -3,10 +3,14 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { api, type Incident, type SatelliteScene } from "../services/api";
 
-interface ActiveOverlay {
+export interface RasterOverlayItem {
+  id: string;
   imageUrl: string;
   bbox: number[]; // [lonMin, latMin, lonMax, latMax]
   label: string;
+  source: string;
+  visible: boolean;
+  opacity: number;
 }
 
 interface Props {
@@ -15,29 +19,12 @@ interface Props {
   scenes: SatelliteScene[];
   selectedIncidentId: string | null;
   selectedSceneId: string | null;
-  activeOverlay: ActiveOverlay | null;
+  rasterLayers: RasterOverlayItem[];
+  onToggleRasterLayer: (id: string) => void;
+  onChangeRasterOpacity: (id: string, opacity: number) => void;
   onSelectIncident: (id: string) => void;
   onSelectScene: (id: string) => void;
   height?: number | string;
-}
-
-function buildGraticuleGeoJSON() {
-  const features: Array<{ type: "Feature"; geometry: { type: "LineString"; coordinates: number[][] }; properties: Record<string, unknown> }> = [];
-  for (let lon = -180; lon <= 180; lon += 30) {
-    features.push({
-      type: "Feature",
-      geometry: { type: "LineString", coordinates: [[lon, -80], [lon, 80]] },
-      properties: { lon },
-    });
-  }
-  for (let lat = -60; lat <= 60; lat += 20) {
-    features.push({
-      type: "Feature",
-      geometry: { type: "LineString", coordinates: [[-180, lat], [180, lat]] },
-      properties: { lat },
-    });
-  }
-  return { type: "FeatureCollection" as const, features };
 }
 
 function haversineKm(a: [number, number], b: [number, number]): number {
@@ -50,83 +37,109 @@ function haversineKm(a: [number, number], b: [number, number]): number {
   return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
 }
 
+function polygonAreaAndPerimeter(pts: [number, number][]): { areaKm2: number; perimeterKm: number } {
+  if (pts.length < 2) return { areaKm2: 0, perimeterKm: 0 };
+  let perimeter = 0;
+  for (let i = 1; i < pts.length; i++) {
+    perimeter += haversineKm(pts[i - 1], pts[i]);
+  }
+  if (pts.length < 3) return { areaKm2: 0, perimeterKm: perimeter };
+  perimeter += haversineKm(pts[pts.length - 1], pts[0]);
+
+  const meanLat = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const kmLat = 111.32;
+  const kmLon = 111.32 * Math.cos((meanLat * Math.PI) / 180);
+  const xy = pts.map(([lon, lat]) => [lon * kmLon, lat * kmLat]);
+  let area = 0;
+  for (let i = 0; i < xy.length; i++) {
+    const [x1, y1] = xy[i];
+    const [x2, y2] = xy[(i + 1) % xy.length];
+    area += x1 * y2 - x2 * y1;
+  }
+  return { areaKm2: Math.abs(area) / 2, perimeterKm: perimeter };
+}
+
 export const GeospatialMap: React.FC<Props> = ({
   theme,
   incidents,
   scenes,
   selectedIncidentId,
   selectedSceneId,
-  activeOverlay,
+  rasterLayers,
+  onToggleRasterLayer,
+  onChangeRasterOpacity,
   onSelectIncident,
   onSelectScene,
-  height = 520,
+  height = 500,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const loadedRasterIdsRef = useRef<string[]>([]);
 
   const [cursorCoords, setCursorCoords] = useState<[number, number] | null>(null);
   const [toolMode, setToolMode] = useState<"pan" | "measure" | "aoi">("pan");
   const [measurePts, setMeasurePts] = useState<[number, number][]>([]);
-  const [aoiPts, setAoiPts] = useState<[number, number][]>([]);
-  const [showScenes, setShowScenes] = useState(true);
-  const [showIncidents, setShowIncidents] = useState(true);
-  const [showOverlay, setShowOverlay] = useState(true);
-  const [overlayOpacity, setOverlayOpacity] = useState(0.8);
+  const [aoiPts, setAoiPts] = useState<[number, number][]>(() => {
+    try {
+      const saved = localStorage.getItem("resq_aoi_pts");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [aoiClosed, setAoiClosed] = useState(false);
+
+  const [layerVis, setLayerVis] = useState({
+    land: true,
+    countries: true,
+    lakes: true,
+    rivers: true,
+    scenes: true,
+    incidents: true,
+  });
+  const [layerPanelOpen, setLayerPanelOpen] = useState(false);
   const [exportUrl, setExportUrl] = useState<string | null>(null);
 
   const toolModeRef = useRef(toolMode);
   toolModeRef.current = toolMode;
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    try {
+      localStorage.setItem("resq_aoi_pts", JSON.stringify(aoiPts));
+    } catch {
+      // ignore storage errors
+    }
+  }, [aoiPts]);
 
-    const bg = theme === "dark" ? "#070A12" : "#E2E8F0";
-    const gridColor = theme === "dark" ? "#1E293B" : "#CBD5E1";
+  // Initialize MapLibre ONCE (never destroy on theme change!)
+  useEffect(() => {
+    if (!containerRef.current) return;
 
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: {
         version: 8,
         sources: {
-          graticule: { type: "geojson", data: buildGraticuleGeoJSON() as any },
+          ne_land: { type: "geojson", data: "/geo/ne_110m_land.geojson" },
+          ne_countries: { type: "geojson", data: "/geo/ne_110m_countries.geojson" },
+          ne_lakes: { type: "geojson", data: "/geo/ne_110m_lakes.geojson" },
+          ne_rivers: { type: "geojson", data: "/geo/ne_110m_rivers.geojson" },
           scenes: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
           incidents: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
           aoi: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
           measure: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
         },
         layers: [
-          { id: "bg", type: "background", paint: { "background-color": bg } },
-          { id: "graticule-lines", type: "line", source: "graticule", paint: { "line-color": gridColor, "line-width": 1 } },
-          {
-            id: "scene-fills",
-            type: "fill",
-            source: "scenes",
-            paint: { "fill-color": "#06B6D4", "fill-opacity": 0.14 },
-          },
-          {
-            id: "scene-outlines",
-            type: "line",
-            source: "scenes",
-            paint: { "line-color": "#22D3EE", "line-width": 1.6 },
-          },
-          {
-            id: "aoi-fill",
-            type: "fill",
-            source: "aoi",
-            paint: { "fill-color": "#F59E0B", "fill-opacity": 0.16 },
-          },
-          {
-            id: "aoi-line",
-            type: "line",
-            source: "aoi",
-            paint: { "line-color": "#F59E0B", "line-width": 2, "line-dasharray": [2, 2] },
-          },
-          {
-            id: "measure-line",
-            type: "line",
-            source: "measure",
-            paint: { "line-color": "#84CC16", "line-width": 2.5 },
-          },
+          { id: "bg", type: "background", paint: { "background-color": "#06101E" } },
+          { id: "base-land", type: "fill", source: "ne_land", paint: { "fill-color": "#111A2B" } },
+          { id: "base-lakes", type: "fill", source: "ne_lakes", paint: { "fill-color": "#092338" } },
+          { id: "base-rivers", type: "line", source: "ne_rivers", paint: { "line-color": "#164E63", "line-width": 1 } },
+          { id: "base-countries", type: "line", source: "ne_countries", paint: { "line-color": "#263449", "line-width": 1 } },
+          { id: "scene-fills", type: "fill", source: "scenes", paint: { "fill-color": "#06B6D4", "fill-opacity": 0.16 } },
+          { id: "scene-outlines", type: "line", source: "scenes", paint: { "line-color": "#22D3EE", "line-width": 1.6 } },
+          { id: "aoi-fill", type: "fill", source: "aoi", paint: { "fill-color": "#F59E0B", "fill-opacity": 0.18 } },
+          { id: "aoi-line", type: "line", source: "aoi", paint: { "line-color": "#F59E0B", "line-width": 2 } },
+          { id: "measure-line", type: "line", source: "measure", paint: { "line-color": "#84CC16", "line-width": 2.5 } },
           {
             id: "incident-points",
             type: "circle",
@@ -140,8 +153,8 @@ export const GeospatialMap: React.FC<Props> = ({
           },
         ],
       },
-      center: [20, 15],
-      zoom: 1.4,
+      center: [15, 18],
+      zoom: 1.5,
       attributionControl: false,
     });
 
@@ -160,7 +173,8 @@ export const GeospatialMap: React.FC<Props> = ({
         return;
       }
       if (toolModeRef.current === "aoi") {
-        setAoiPts((prev) => (prev.length >= 2 ? [pt] : [...prev, pt]));
+        setAoiClosed(false);
+        setAoiPts((prev) => [...prev, pt]);
         return;
       }
       const incHits = map.queryRenderedFeatures(e.point, { layers: ["incident-points"] });
@@ -174,12 +188,45 @@ export const GeospatialMap: React.FC<Props> = ({
       }
     });
 
+    const ro = new ResizeObserver(() => map.resize());
+    ro.observe(containerRef.current);
+
     mapRef.current = map;
     return () => {
+      ro.disconnect();
       map.remove();
       mapRef.current = null;
     };
+  }, []);
+
+  // Theme updates in-place (preserves all layers, bounds, AOI, and measurements!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const applyTheme = () => {
+      const dark = theme === "dark";
+      map.setPaintProperty("bg", "background-color", dark ? "#06101E" : "#CBD5E1");
+      map.setPaintProperty("base-land", "fill-color", dark ? "#111A2B" : "#F1F5F9");
+      map.setPaintProperty("base-lakes", "fill-color", dark ? "#092338" : "#BAE6FD");
+      map.setPaintProperty("base-rivers", "line-color", dark ? "#164E63" : "#38BDF8");
+      map.setPaintProperty("base-countries", "line-color", dark ? "#263449" : "#94A3B8");
+    };
+    if (map.isStyleLoaded()) applyTheme();
+    else map.once("load", applyTheme);
   }, [theme]);
+
+  // Layer visibility sync
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    map.setLayoutProperty("base-land", "visibility", layerVis.land ? "visible" : "none");
+    map.setLayoutProperty("base-lakes", "visibility", layerVis.lakes ? "visible" : "none");
+    map.setLayoutProperty("base-rivers", "visibility", layerVis.rivers ? "visible" : "none");
+    map.setLayoutProperty("base-countries", "visibility", layerVis.countries ? "visible" : "none");
+    map.setLayoutProperty("scene-fills", "visibility", layerVis.scenes ? "visible" : "none");
+    map.setLayoutProperty("scene-outlines", "visibility", layerVis.scenes ? "visible" : "none");
+    map.setLayoutProperty("incident-points", "visibility", layerVis.incidents ? "visible" : "none");
+  }, [layerVis]);
 
   // Sync scenes & incidents GeoJSON
   useEffect(() => {
@@ -189,56 +236,50 @@ export const GeospatialMap: React.FC<Props> = ({
     const applyData = () => {
       const sceneSrc = map.getSource("scenes") as maplibregl.GeoJSONSource | undefined;
       if (sceneSrc) {
-        const features = showScenes
-          ? scenes
-              .filter((s) => s.bbox.length === 4 && s.footprint && (s.footprint as any).coordinates)
-              .map((s) => ({
-                type: "Feature",
-                geometry: s.footprint,
-                properties: { id: s.id, platform: s.platform, date: s.acquisition_at },
-              }))
-          : [];
+        const features = scenes
+          .filter((s) => s.bbox.length === 4 && s.footprint && (s.footprint as any).coordinates)
+          .map((s) => ({
+            type: "Feature",
+            geometry: s.footprint,
+            properties: { id: s.id, platform: s.platform, date: s.acquisition_at },
+          }));
         sceneSrc.setData({ type: "FeatureCollection", features } as any);
       }
 
       const incSrc = map.getSource("incidents") as maplibregl.GeoJSONSource | undefined;
       if (incSrc) {
-        const features = showIncidents
-          ? incidents
-              .filter((i) => i.location.latitude !== null && i.location.longitude !== null)
-              .map((i) => ({
-                type: "Feature",
-                geometry: { type: "Point", coordinates: [i.location.longitude!, i.location.latitude!] },
-                properties: { id: i.id, title: i.title, hazard: i.hazard_type },
-              }))
-          : [];
+        const features = incidents
+          .filter((i) => i.location.latitude !== null && i.location.longitude !== null)
+          .map((i) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [i.location.longitude!, i.location.latitude!] },
+            properties: { id: i.id, title: i.title, hazard: i.hazard_type },
+          }));
         incSrc.setData({ type: "FeatureCollection", features } as any);
       }
     };
 
     if (map.isStyleLoaded()) applyData();
     else map.once("load", applyData);
-  }, [scenes, incidents, showScenes, showIncidents]);
+  }, [scenes, incidents]);
 
-  // Sync AOI & Measure overlays
+  // Sync multi-vertex AOI & Measure overlays
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
 
     const aoiSrc = map.getSource("aoi") as maplibregl.GeoJSONSource | undefined;
     if (aoiSrc) {
-      if (aoiPts.length === 2) {
-        const minX = Math.min(aoiPts[0][0], aoiPts[1][0]);
-        const maxX = Math.max(aoiPts[0][0], aoiPts[1][0]);
-        const minY = Math.min(aoiPts[0][1], aoiPts[1][1]);
-        const maxY = Math.max(aoiPts[0][1], aoiPts[1][1]);
+      if (aoiPts.length >= 3) {
+        const ring = [...aoiPts, aoiPts[0]];
         aoiSrc.setData({
           type: "FeatureCollection",
-          features: [{
-            type: "Feature",
-            geometry: { type: "Polygon", coordinates: [[[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY], [minX, minY]]] },
-            properties: {},
-          }],
+          features: [{ type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} }],
+        });
+      } else if (aoiPts.length === 2) {
+        aoiSrc.setData({
+          type: "FeatureCollection",
+          features: [{ type: "Feature", geometry: { type: "LineString", coordinates: aoiPts }, properties: {} }],
         });
       } else {
         aoiSrc.setData({ type: "FeatureCollection", features: [] });
@@ -254,7 +295,7 @@ export const GeospatialMap: React.FC<Props> = ({
           : [],
       });
     }
-  }, [aoiPts, measurePts]);
+  }, [aoiPts, aoiClosed, measurePts]);
 
   // Zoom to selected incident or scene
   useEffect(() => {
@@ -275,59 +316,85 @@ export const GeospatialMap: React.FC<Props> = ({
     }
   }, [selectedIncidentId, selectedSceneId]);
 
-  // Sync active raster image overlay
+  // Sync multiple independent raster layers
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const applyOverlay = () => {
-      if (map.getLayer("active-raster-layer")) map.removeLayer("active-raster-layer");
-      if (map.getSource("active-raster")) map.removeSource("active-raster");
+    const syncRasters = () => {
+      for (const oldId of loadedRasterIdsRef.current) {
+        if (map.getLayer(`raster-layer-${oldId}`)) map.removeLayer(`raster-layer-${oldId}`);
+        if (map.getSource(`raster-src-${oldId}`)) map.removeSource(`raster-src-${oldId}`);
+      }
+      loadedRasterIdsRef.current = [];
 
-      if (!activeOverlay || !showOverlay || activeOverlay.bbox.length !== 4) return;
-      const [lonMin, latMin, lonMax, latMax] = activeOverlay.bbox;
-      map.addSource("active-raster", {
-        type: "image",
-        url: activeOverlay.imageUrl,
-        coordinates: [
-          [lonMin, latMax],
-          [lonMax, latMax],
-          [lonMax, latMin],
-          [lonMin, latMin],
-        ],
-      });
-      map.addLayer({
-        id: "active-raster-layer",
-        type: "raster",
-        source: "active-raster",
-        paint: { "raster-opacity": overlayOpacity },
-      });
+      for (const layer of rasterLayers) {
+        if (!layer.visible || layer.bbox.length !== 4) continue;
+        const [lonMin, latMin, lonMax, latMax] = layer.bbox;
+        map.addSource(`raster-src-${layer.id}`, {
+          type: "image",
+          url: layer.imageUrl,
+          coordinates: [
+            [lonMin, latMax],
+            [lonMax, latMax],
+            [lonMax, latMin],
+            [lonMin, latMin],
+          ],
+        });
+        map.addLayer(
+          {
+            id: `raster-layer-${layer.id}`,
+            type: "raster",
+            source: `raster-src-${layer.id}`,
+            paint: { "raster-opacity": layer.opacity },
+          },
+          "scene-fills"
+        );
+        loadedRasterIdsRef.current.push(layer.id);
+      }
     };
 
-    if (map.isStyleLoaded()) applyOverlay();
-    else map.once("load", applyOverlay);
-  }, [activeOverlay, showOverlay, overlayOpacity]);
+    if (map.isStyleLoaded()) syncRasters();
+    else map.once("load", syncRasters);
+  }, [rasterLayers]);
 
-  const totalDistKm = measurePts.reduce((acc, pt, idx) => {
-    if (idx === 0) return 0;
-    return acc + haversineKm(measurePts[idx - 1], pt);
-  }, 0);
+  const totalDistKm = measurePts.reduce((acc, pt, idx) => (idx === 0 ? 0 : acc + haversineKm(measurePts[idx - 1], pt)), 0);
+  const aoiStats = polygonAreaAndPerimeter(aoiPts);
 
   const handleExport = async () => {
-    const res = await api.exportMapGeoJSON({
-      type: "FeatureCollection",
-      incident_id: selectedIncidentId,
-      features: scenes
+    const features: Array<Record<string, unknown>> = [
+      ...scenes
         .filter((s) => s.bbox.length === 4)
-        .map((s) => ({ type: "Feature", geometry: s.footprint, properties: { id: s.id, date: s.acquisition_at } })),
-    });
+        .map((s) => ({ type: "Feature", geometry: s.footprint, properties: { kind: "satellite_scene", id: s.id, date: s.acquisition_at } })),
+      ...incidents
+        .filter((i) => i.location.latitude !== null && i.location.longitude !== null)
+        .map((i) => ({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [i.location.longitude!, i.location.latitude!] },
+          properties: { kind: "incident", id: i.id, title: i.title },
+        })),
+    ];
+    if (aoiPts.length >= 3) {
+      features.push({
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [[...aoiPts, aoiPts[0]]] },
+        properties: { kind: "user_aoi", area_km2: Number(aoiStats.areaKm2.toFixed(3)), perimeter_km: Number(aoiStats.perimeterKm.toFixed(3)) },
+      });
+    }
+    if (measurePts.length >= 2) {
+      features.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: measurePts },
+        properties: { kind: "measurement", distance_km: Number(totalDistKm.toFixed(3)) },
+      });
+    }
+    const res = await api.exportMapGeoJSON({ type: "FeatureCollection", incident_id: selectedIncidentId, features });
     setExportUrl(res.download_url);
   };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {/* Map Toolbar */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           <button className={`btn ${toolMode === "pan" ? "btn-primary" : "btn-secondary"}`} style={{ height: 28 }} onClick={() => setToolMode("pan")}>
             Pan / Identify
@@ -345,12 +412,22 @@ export const GeospatialMap: React.FC<Props> = ({
           <button
             className={`btn ${toolMode === "aoi" ? "btn-primary" : "btn-secondary"}`}
             style={{ height: 28 }}
-            onClick={() => {
-              setToolMode("aoi");
-              setAoiPts([]);
-            }}
+            onClick={() => setToolMode("aoi")}
           >
-            Draw AOI
+            Draw AOI ({aoiPts.length} pts)
+          </button>
+          {aoiPts.length > 0 && (
+            <>
+              <button className="btn btn-secondary" style={{ height: 28 }} onClick={() => setAoiPts((p) => p.slice(0, -1))}>
+                Undo Vertex
+              </button>
+              <button className="btn btn-secondary" style={{ height: 28 }} onClick={() => setAoiPts([])}>
+                Clear AOI
+              </button>
+            </>
+          )}
+          <button className="btn btn-secondary" style={{ height: 28 }} onClick={() => setLayerPanelOpen((v) => !v)}>
+            Layers ({rasterLayers.filter((l) => l.visible).length} raster)
           </button>
           <button className="btn btn-secondary" style={{ height: 28 }} onClick={handleExport}>
             Export GeoJSON
@@ -361,35 +438,42 @@ export const GeospatialMap: React.FC<Props> = ({
             </a>
           )}
         </div>
-
-        <div style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 11.5 }}>
-          <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-            <input type="checkbox" checked={showIncidents} onChange={(e) => setShowIncidents(e.target.checked)} />
-            Incidents
-          </label>
-          <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-            <input type="checkbox" checked={showScenes} onChange={(e) => setShowScenes(e.target.checked)} />
-            Sentinel-1 Scenes
-          </label>
-          {activeOverlay && (
-            <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-              <input type="checkbox" checked={showOverlay} onChange={(e) => setShowOverlay(e.target.checked)} />
-              Raster
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.1}
-                value={overlayOpacity}
-                onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                style={{ width: 64 }}
-              />
-            </label>
-          )}
-        </div>
       </div>
 
-      {/* MapLibre Canvas */}
+      {layerPanelOpen && (
+        <div className="survey-panel" style={{ padding: 10, fontSize: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <strong className="mono" style={{ fontSize: 11 }}>Base Geography (Natural Earth 1:110m):</strong>
+            {(["land", "countries", "lakes", "rivers", "scenes", "incidents"] as const).map((k) => (
+              <label key={k} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                <input type="checkbox" checked={layerVis[k]} onChange={(e) => setLayerVis((p) => ({ ...p, [k]: e.target.checked }))} />
+                {k}
+              </label>
+            ))}
+          </div>
+          {rasterLayers.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, borderTop: "1px solid var(--color-border)", paddingTop: 6 }}>
+              <strong className="mono" style={{ fontSize: 11 }}>Active Raster Layers:</strong>
+              {rasterLayers.map((rl) => (
+                <div key={rl.id} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input type="checkbox" checked={rl.visible} onChange={() => onToggleRasterLayer(rl.id)} />
+                  <span className="mono" style={{ fontSize: 11, flex: 1 }}>{rl.label} ({rl.source})</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.1}
+                    value={rl.opacity}
+                    onChange={(e) => onChangeRasterOpacity(rl.id, Number(e.target.value))}
+                    style={{ width: 80 }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ position: "relative", height, border: "1px solid var(--color-border)", borderRadius: 8, overflow: "hidden" }}>
         <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
         <div
@@ -407,8 +491,9 @@ export const GeospatialMap: React.FC<Props> = ({
             pointerEvents: "none",
           }}
         >
-          CRS: EPSG:4326 · Offline Vector/Raster ·{" "}
+          CRS: EPSG:4326 · Offline Natural Earth 1:110m ·{" "}
           {cursorCoords ? `Lon ${cursorCoords[0]}, Lat ${cursorCoords[1]}` : "Hover map for coords"}
+          {aoiPts.length >= 3 ? ` · AOI: ${aoiStats.areaKm2.toFixed(1)} km² (${aoiStats.perimeterKm.toFixed(1)} km)` : ""}
         </div>
       </div>
     </div>

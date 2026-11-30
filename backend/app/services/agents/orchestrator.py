@@ -422,12 +422,13 @@ def run_assessment_workflow(
         "retrieved_guidance": retrieved_passages,
         "geospatial_summary": geo_summary,
         "response_plan": plan_contract.model_dump(),
-        "runtime_info": {
-            **ollama_tel,
-            "model_provider": settings.model_provider,
-            "configured_model": settings.ollama_chat_model,
-            "offline_mode": not settings.allow_remote_inference,
-        },
+    "runtime_info": {
+        **ollama_tel,
+        "llm_status": "inference_successful" if ollama_tel["ollama_used"] else "deterministic_fallback_used",
+        "model_provider": settings.model_provider,
+        "configured_model": settings.ollama_chat_model,
+        "offline_mode": not settings.allow_remote_inference,
+    },
     }
     safety_errors = _validate_safety_text(combined_result)
     try:

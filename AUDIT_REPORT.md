@@ -23,3 +23,4 @@ The repository contains a working initial vertical slice (FastAPI + SQLite, comp
 | Frontend TypeScript + Vite | `cd frontend && npm run build` | Exit 0 (`dist/assets/index-CM7yGPe-.js` 176.49 kB) |
 | Trained CV checkpoint | `ls ml/checkpoints/` | Missing (no weights file on disk) |
 | Local Ollama daemon | `ollama list` | Installed (`qwen2.5-coder:7b-instruct-q4_K_M`, 4.7 GB) |
+

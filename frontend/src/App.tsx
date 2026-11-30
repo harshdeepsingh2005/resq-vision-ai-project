@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { GeospatialMap } from "./components/GeospatialMap";
+import { GeospatialMap, type RasterOverlayItem } from "./components/GeospatialMap";
 import {
   IconCommand,
   IconCpu,
@@ -82,7 +82,14 @@ export const App: React.FC = () => {
   const [selectedIncident, setSelectedIncident] = useState<IncidentDetail | null>(null);
   const [scenes, setScenes] = useState<SatelliteScene[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
-  const [activeOverlay, setActiveOverlay] = useState<{ imageUrl: string; bbox: number[]; label: string } | null>(null);
+  const [rasterLayers, setRasterLayers] = useState<RasterOverlayItem[]>([]);
+
+  const addRasterLayer = (layer: Omit<RasterOverlayItem, "visible" | "opacity">) => {
+    setRasterLayers((prev) => {
+      const filtered = prev.filter((p) => p.id !== layer.id);
+      return [...filtered, { ...layer, visible: true, opacity: 0.8 }];
+    });
+  };
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [timelineOpen, setTimelineOpen] = useState(true);
@@ -328,7 +335,13 @@ export const App: React.FC = () => {
                     scenes={scenes}
                     selectedIncidentId={selectedIncident?.id ?? null}
                     selectedSceneId={selectedSceneId}
-                    activeOverlay={activeOverlay}
+                    rasterLayers={rasterLayers}
+                    onToggleRasterLayer={(id) =>
+                      setRasterLayers((prev) => prev.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)))
+                    }
+                    onChangeRasterOpacity={(id, opacity) =>
+                      setRasterLayers((prev) => prev.map((l) => (l.id === id ? { ...l, opacity } : l)))
+                    }
                     onSelectIncident={(id) => openIncident(id, false)}
                     onSelectScene={(id) => {
                       setSelectedSceneId(id);
@@ -382,7 +395,13 @@ export const App: React.FC = () => {
                                 style={{ height: 28 }}
                                 onClick={async () => {
                                   const res = await api.renderSatelliteScene(activeScene.id, "s1_vv");
-                                  setActiveOverlay({ imageUrl: res.product.image_url, bbox: res.product.bbox, label: "S1 VV" });
+                                  addRasterLayer({
+                                    id: `${activeScene.id}-vv`,
+                                    imageUrl: res.product.image_url,
+                                    bbox: res.product.bbox,
+                                    label: `${activeScene.id} (S1 VV)`,
+                                    source: "Sentinel-1 C-SAR",
+                                  });
                                 }}
                               >
                                 Overlay VV
@@ -392,7 +411,13 @@ export const App: React.FC = () => {
                                 style={{ height: 28 }}
                                 onClick={async () => {
                                   const res = await api.segmentSatelliteScene(activeScene.id);
-                                  setActiveOverlay({ imageUrl: res.image_url, bbox: res.bbox, label: "U-Net Flood Mask" });
+                                  addRasterLayer({
+                                    id: `${activeScene.id}-unet`,
+                                    imageUrl: res.image_url,
+                                    bbox: res.bbox,
+                                    label: `${activeScene.id} (U-Net Mask)`,
+                                    source: "PyTorch U-Net",
+                                  });
                                 }}
                               >
                                 Run U-Net
@@ -412,9 +437,9 @@ export const App: React.FC = () => {
                         <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
                           Active model: <span className="mono">{system?.cv_model.name}</span> ({system?.cv_model.weights_digest}).
                         </p>
-                        {activeOverlay && (
+                        {rasterLayers.length > 0 && (
                           <div className="mono" style={{ fontSize: 11, color: "var(--color-cyan-bright)" }}>
-                            Active map overlay: {activeOverlay.label}
+                            Active map layers: {rasterLayers.filter((l) => l.visible).length} / {rasterLayers.length}
                           </div>
                         )}
                       </div>
@@ -623,7 +648,15 @@ export const App: React.FC = () => {
               scenes={scenes}
               selectedSceneId={selectedSceneId}
               onSelectScene={setSelectedSceneId}
-              onOverlayToMap={(ov) => setActiveOverlay(ov)}
+              onOverlayToMap={(ov) =>
+                addRasterLayer({
+                  id: `${selectedSceneId ?? "scene"}-${ov.label}`,
+                  imageUrl: ov.imageUrl,
+                  bbox: ov.bbox,
+                  label: ov.label,
+                  source: "Satellite Imagery",
+                })
+              }
               onError={setErrorMsg}
             />
           )}

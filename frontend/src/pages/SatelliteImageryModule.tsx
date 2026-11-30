@@ -147,7 +147,7 @@ export const SatelliteImageryModule: React.FC<Props> = ({
                 <select className="select" style={{ maxWidth: 210 }} value={preset} onChange={(e) => setPreset(e.target.value)}>
                   <option value="s1_vv">Sentinel-1 VV Backscatter</option>
                   <option value="s1_vh">Sentinel-1 VH Backscatter</option>
-                  <option value="s1_change">SAR VV/VH Composite</option>
+                  <option value="s1_pol_diff">SAR VV-VH Dual-Pol Diff</option>
                   <option value="s1_water_thresh">VH Threshold Water Mask</option>
                 </select>
                 <button className="btn btn-secondary" disabled={busy} onClick={() => handleRender(preset)}>
@@ -252,3 +252,4 @@ export const SatelliteImageryModule: React.FC<Props> = ({
     </div>
   );
 };
+

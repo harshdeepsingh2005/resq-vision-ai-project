@@ -239,7 +239,55 @@ def test_sen1floods11_catalogue_render_unet_segment_and_map_export():
             seg = client.post(f"/api/v1/satellite/scenes/{scene_id}/segment")
             assert seg.status_code == 201
             assert seg.json()["estimated_flood_area_km2"] >= 0.0
+            geotiff_url = seg.json()["geotiff_url"]
+            tif_resp = client.get(geotiff_url)
+            assert tif_resp.status_code == 200
+            assert tif_resp.content[:2] in (b"II", b"MM")
 
         exp = client.post("/api/v1/map/export", json={"type": "FeatureCollection", "features": []})
         assert exp.status_code == 201
         assert client.get(exp.json()["download_url"]).status_code == 200
+
+
+def test_providers_dataset_checkpoint_temporal_and_exposure(tmp_path: Path):
+    with TestClient(app) as client:
+        provs = client.get("/api/v1/satellite/providers")
+        assert provs.status_code == 200
+        ids = {p["provider_id"] for p in provs.json()["items"]}
+        assert {"sentinel1", "sentinel2", "landsat", "copernicus_dem", "gpm_imerg", "nasa_firms"} == ids
+
+        ds_ver = client.get("/api/v1/datasets/sen1floods11/verify")
+        assert ds_ver.status_code == 200
+        assert ds_ver.json()["stage"] in {"ready_for_training", "catalogue_only"}
+
+        ckpt_ver = client.get("/api/v1/ml/checkpoint/verify")
+        assert ckpt_ver.status_code == 200
+        assert ckpt_ver.json()["maturity_state"] in {"evaluated", "trained", "untrained"}
+
+        # Exposure without dataset -> explicit unavailable_no_dataset
+        no_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0]})
+        assert no_exp.status_code == 200
+        assert no_exp.json()["status"] == "unavailable_no_dataset"
+
+        # Exposure with real GeoJSON dataset -> real intersection count
+        exp_file = tmp_path / "exposure.geojson"
+        exp_file.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [91.5, 26.5]}, "properties": {"name": "Clinic A", "population": 120}},
+                {"type": "Feature", "geometry": {"type": "Point", "coordinates": [10.0, 10.0]}, "properties": {"name": "Far Clinic", "population": 50}},
+            ],
+        }), encoding="utf-8")
+        yes_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0], "exposure_geojson_path": str(exp_file)})
+        assert yes_exp.status_code == 200
+        assert yes_exp.json()["affected_count"] == 1
+        assert yes_exp.json()["population_estimate"] == 120
+
+        # Temporal comparison across two distinct scenes
+        scenes = client.get("/api/v1/satellite/scenes?limit=2").json()["items"]
+        if len(scenes) >= 2:
+            same_err = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[0]["id"]})
+            assert same_err.status_code == 400
+            comp = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[1]["id"]})
+            assert comp.status_code == 200
+            assert "delta_km2" in comp.json()

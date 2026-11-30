@@ -150,7 +150,7 @@ def render_s1_raster_product(
     elif preset == "s1_vh":
         u8 = _stretch_u8(vh, -35.0, -5.0, contrast=contrast, brightness=brightness)
         Image.fromarray(u8, mode="L").save(out_path, format="PNG")
-    elif preset == "s1_change":
+    elif preset == "s1_pol_diff":
         ratio = np.nan_to_num(vv - vh, nan=0.0)
         r_u8 = _stretch_u8(vv, -30.0, 0.0, contrast, brightness)
         g_u8 = _stretch_u8(vh, -35.0, -5.0, contrast, brightness)
@@ -163,10 +163,15 @@ def render_s1_raster_product(
         rgba = np.zeros((vh.shape[0], vh.shape[1], 4), dtype=np.uint8)
         rgba[water] = [6, 182, 212, 180]
         Image.fromarray(rgba, mode="RGBA").save(out_path, format="PNG")
-        # 10m pixel = 100 m^2 = 0.0001 km^2
         area_km2 = round(float(np.sum(water)) * (scene.resolution_m ** 2) / 1_000_000.0, 4)
     else:
         raise ValueError(f"Unsupported Sentinel-1 preset: {preset}")
+
+    total_px = int(vv.size)
+    valid_px = int(np.sum(~np.isnan(vv)))
+    nodata_px = total_px - valid_px
+    pixel_area_m2 = float(scene.resolution_m ** 2)
+    total_mapped_km2 = round(valid_px * pixel_area_m2 / 1_000_000.0, 4)
 
     product = RasterProduct(
         scene_id=scene.id,
@@ -176,7 +181,14 @@ def render_s1_raster_product(
         bbox_json=scene.bbox_json,
         crs=scene.crs,
         area_km2=area_km2,
-        metadata_json={"contrast": contrast, "brightness": brightness},
+        metadata_json={
+            "contrast": contrast,
+            "brightness": brightness,
+            "pixel_area_m2": pixel_area_m2,
+            "total_mapped_area_km2": total_mapped_km2,
+            "valid_coverage_pct": round(100.0 * valid_px / max(total_px, 1), 2),
+            "nodata_pct": round(100.0 * nodata_px / max(total_px, 1), 2),
+        },
     )
     db.add(product)
     db.flush()
@@ -250,3 +262,58 @@ def compute_gpm_accumulation(rates_mm_hr: np.ndarray, hours_per_step: float = 0.
         "peak_rate_mm_hr": round(peak_mm_hr, 3),
         "unit_note": "Contextual precipitation estimate only; not a direct measurement of local flood depth.",
     }
+
+
+def save_georeferenced_mask_tif(source_tif: Path, binary_mask: np.ndarray, out_tif: Path) -> None:
+    """Write binary flood mask (0/1 uint8) preserving source GeoTIFF pixel scale & tiepoint tags."""
+    extratags: list[tuple[int, int, int, Any, bool]] = []
+    with tifffile.TiffFile(str(source_tif)) as src:
+        page = src.pages[0]
+        for code in (33550, 33922, 34735):
+            tag = page.tags.get(code)
+            if tag is not None:
+                extratags.append((code, tag.dtype, tag.count, tag.value, True))
+    out_tif.parent.mkdir(parents=True, exist_ok=True)
+    tifffile.imwrite(str(out_tif), binary_mask.astype(np.uint8), extratags=extratags)
+
+
+def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScene) -> dict[str, Any]:
+    """Compare two aligned Sentinel-1 scenes across acquisition dates for water expansion/contraction."""
+    if pre_scene.id == post_scene.id:
+        raise ValueError("Temporal comparison requires two distinct observations.")
+
+    pre_arr = tifffile.imread(pre_scene.file_path)
+    post_arr = tifffile.imread(post_scene.file_path)
+    pre_vh = pre_arr[1] if (pre_arr.ndim == 3 and pre_arr.shape[0] > 1) else pre_arr
+    post_vh = post_arr[1] if (post_arr.ndim == 3 and post_arr.shape[0] > 1) else post_arr
+
+    if pre_vh.shape != post_vh.shape:
+        raise ValueError(f"Raster dimensions differ ({pre_vh.shape} vs {post_vh.shape}); align grids before comparing.")
+
+    pre_thresh = float(pre_scene.metadata_json.get("vh_thresh_db") or -20.0)
+    post_thresh = float(post_scene.metadata_json.get("vh_thresh_db") or -20.0)
+
+    valid = (~np.isnan(pre_vh)) & (~np.isnan(post_vh))
+    pre_water = valid & (pre_vh <= pre_thresh)
+    post_water = valid & (post_vh <= post_thresh)
+
+    px_km2 = (pre_scene.resolution_m ** 2) / 1_000_000.0
+    pre_km2 = float(np.sum(pre_water)) * px_km2
+    post_km2 = float(np.sum(post_water)) * px_km2
+    new_water_km2 = float(np.sum(post_water & ~pre_water)) * px_km2
+    receded_km2 = float(np.sum(pre_water & ~post_water)) * px_km2
+
+    return {
+        "pre_scene_id": pre_scene.id,
+        "pre_acquisition_at": pre_scene.acquisition_at,
+        "post_scene_id": post_scene.id,
+        "post_acquisition_at": post_scene.acquisition_at,
+        "valid_pixels": int(np.sum(valid)),
+        "pre_water_km2": round(pre_km2, 4),
+        "post_water_km2": round(post_km2, 4),
+        "delta_km2": round(post_km2 - pre_km2, 4),
+        "new_water_km2": round(new_water_km2, 4),
+        "receded_water_km2": round(receded_km2, 4),
+        "caveat": "SAR threshold comparison only; verify against incidence angle, speckle, and permanent water.",
+    }
+
