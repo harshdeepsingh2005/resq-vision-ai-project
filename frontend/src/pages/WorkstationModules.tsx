@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { AgentPipelineDiagram } from "../components/Charts";
 import { ProvenanceBadge } from "../components/ProvenanceBadge";
 import { api, type Incident, type SystemStatus } from "../services/api";
 
@@ -174,9 +175,7 @@ export const AIWorkbenchModule: React.FC<{ system: SystemStatus | null }> = ({ s
 
         <div className="survey-panel">
           <h3 className="section-title">8-Agent Execution Pipeline</h3>
-          <div className="mono" style={{ fontSize: 11.5, color: "var(--color-ink-secondary)", lineHeight: 1.8 }}>
-            1. Input Validation → 2. Vision Interpretation → 3. Evidence Analysis → 4. RAG Research → 5. Geospatial Analysis → 6. Impact Assessment → 7. Response Planning → 8. Safety &amp; Validation
-          </div>
+          <AgentPipelineDiagram />
         </div>
       </div>
 
@@ -457,3 +456,4 @@ export const SystemAdminModule: React.FC<{
     </div>
   </div>
 );
+

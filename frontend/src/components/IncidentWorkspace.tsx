@@ -393,3 +393,4 @@ export const IncidentWorkspace: React.FC<Props> = ({
     </div>
   );
 };
+

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import type { AssessmentItem } from "../services/api";
+import { AgentPipelineDiagram } from "./Charts";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 
 interface Props {
@@ -44,6 +45,10 @@ export const AgentTraceInspector: React.FC<Props> = ({ assessment, onReview, onC
             <ProvenanceBadge value={assessment.human_review_status} />
             <ProvenanceBadge value={assessment.status} />
           </div>
+        </div>
+
+        <div style={{ marginTop: 12, marginBottom: 12 }}>
+          <AgentPipelineDiagram events={assessment.events} />
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>

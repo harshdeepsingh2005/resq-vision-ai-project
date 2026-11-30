@@ -1,4 +1,20 @@
 import React, { useEffect, useState } from "react";
+import { HazardBarChart, IncidentSpatialPlot } from "./components/Charts";
+import {
+  IconCommand,
+  IconCpu,
+  IconEye,
+  IconFileText,
+  IconFlask,
+  IconGlobe,
+  IconIncident,
+  IconLayers,
+  IconMoon,
+  IconPackage,
+  IconSettings,
+  IconShield,
+  IconSun,
+} from "./components/Icons";
 import { IncidentWorkspace } from "./components/IncidentWorkspace";
 import { ProvenanceBadge } from "./components/ProvenanceBadge";
 import {
@@ -23,17 +39,35 @@ type NavModule =
   | "research"
   | "admin";
 
-const NAV_ITEMS: Array<{ id: NavModule; label: string }> = [
-  { id: "command", label: "1. Command Centre" },
-  { id: "incidents", label: "2. Incident Operations" },
-  { id: "geospatial", label: "3. Geospatial Intel" },
-  { id: "vision", label: "4. Vision Laboratory" },
-  { id: "ai", label: "5. AI Workbench" },
-  { id: "impact", label: "6. Impact Assessment" },
-  { id: "resources", label: "7. Resource Intel" },
-  { id: "reports", label: "8. Reports & Briefings" },
-  { id: "research", label: "9. Research Lab" },
-  { id: "admin", label: "10. System Admin" },
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{ id: NavModule; label: string; icon: React.ReactNode }>;
+}> = [
+  {
+    heading: "Operations",
+    items: [
+      { id: "command", label: "Command Centre", icon: <IconCommand /> },
+      { id: "incidents", label: "Incident Operations", icon: <IconIncident /> },
+      { id: "geospatial", label: "Geospatial Intel", icon: <IconGlobe /> },
+    ],
+  },
+  {
+    heading: "Intelligence",
+    items: [
+      { id: "vision", label: "Vision Laboratory", icon: <IconEye /> },
+      { id: "ai", label: "AI Workbench", icon: <IconCpu /> },
+      { id: "impact", label: "Impact Assessment", icon: <IconLayers /> },
+      { id: "resources", label: "Resource Intel", icon: <IconPackage /> },
+    ],
+  },
+  {
+    heading: "Governance",
+    items: [
+      { id: "reports", label: "Reports & Briefings", icon: <IconFileText /> },
+      { id: "research", label: "Research Lab", icon: <IconFlask /> },
+      { id: "admin", label: "System Admin", icon: <IconSettings /> },
+    ],
+  },
 ];
 
 export const App: React.FC = () => {
@@ -49,7 +83,6 @@ export const App: React.FC = () => {
   const [audits, setAudits] = useState<any[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Incident list filters & create form
   const [searchQuery, setSearchQuery] = useState("");
   const [hazardFilter, setHazardFilter] = useState("all");
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -152,17 +185,23 @@ export const App: React.FC = () => {
         </div>
 
         <nav className="rail-nav">
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              className={`rail-btn ${nav === item.id ? "active" : ""}`}
-              onClick={() => {
-                setNav(item.id);
-                if (item.id !== "incidents") setSelectedIncident(null);
-              }}
-            >
-              {item.label}
-            </button>
+          {NAV_GROUPS.map((group) => (
+            <div key={group.heading} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <div className="rail-section-label">{group.heading}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  className={`rail-btn ${nav === item.id ? "active" : ""}`}
+                  onClick={() => {
+                    setNav(item.id);
+                    if (item.id !== "incidents") setSelectedIncident(null);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -176,19 +215,23 @@ export const App: React.FC = () => {
       <div className="main-column">
         <header className="context-header">
           <span className="advisory-pill">
+            <IconShield />
             Decision-Support Prototype — Advisory Only — Human Review Required
           </span>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className="offline-pill">
-              {system?.offline_mode ? "Offline-First" : "Online"} · {system?.hardware.mps_available ? "Apple MPS" : "CPU"}
+              {system?.offline_mode ? "Offline-First" : "Online"} · {system?.hardware.mps_available ? "Apple MPS" : "CPU"} ·{" "}
+              {system?.hardware.disk_free_gb ?? "--"} GB free
             </span>
             <button
               className="btn btn-secondary"
               style={{ height: 30, padding: "4px 10px" }}
               onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              aria-label="Toggle color theme"
             >
-              {theme === "dark" ? "Light Mode" : "Dark Mode"}
+              {theme === "dark" ? <IconSun /> : <IconMoon />}
+              <span>{theme === "dark" ? "Light" : "Dark"}</span>
             </button>
           </div>
         </header>
@@ -218,53 +261,70 @@ export const App: React.FC = () => {
 
           {nav === "command" && (
             <div>
-              <h2 className="page-title">Command Centre</h2>
-              <p className="page-subtitle">
-                Operational overview of active flood investigations, CV model readiness, local AI runtime, and recent audit activity. All figures reflect live local database state.
-              </p>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap", gap: 12 }}>
+                <div>
+                  <h2 className="page-title">Command Centre</h2>
+                  <p className="page-subtitle" style={{ marginBottom: 0 }}>
+                    Live geospatial distribution, CV model maturity, local AI runtime health, and active flood investigations.
+                  </p>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setNav("incidents");
+                    setSelectedIncident(null);
+                    setShowCreateForm(true);
+                  }}
+                >
+                  New Incident
+                </button>
+              </div>
 
               <div className="survey-grid-4" style={{ marginBottom: 16 }}>
-                <div className="survey-panel">
-                  <div className="field-label">Active Investigations</div>
-                  <div className="mono" style={{ fontSize: 26, fontWeight: 700, color: "var(--color-cyan-bright)" }}>
+                <div className="kpi-tile">
+                  <span className="field-label">Active Investigations</span>
+                  <span className="kpi-value" style={{ color: "var(--color-cyan-bright)" }}>
                     {incidents.filter((i) => i.status !== "archived").length}
-                  </div>
+                  </span>
                 </div>
-                <div className="survey-panel">
-                  <div className="field-label">CV Analyses / Media</div>
-                  <div className="mono" style={{ fontSize: 26, fontWeight: 700 }}>
+                <div className="kpi-tile">
+                  <span className="field-label">CV Analyses / Media</span>
+                  <span className="kpi-value">
                     {system?.counts.cv_analyses ?? 0} / {system?.counts.media ?? 0}
-                  </div>
+                  </span>
                 </div>
-                <div className="survey-panel">
-                  <div className="field-label">U-Net Readiness</div>
-                  <div style={{ marginTop: 6 }}>
+                <div className="kpi-tile">
+                  <span className="field-label">U-Net Readiness</span>
+                  <div>
                     <ProvenanceBadge value={system?.cv_model.maturity_state ?? "untrained"} />
                   </div>
                 </div>
-                <div className="survey-panel">
-                  <div className="field-label">Local Ollama</div>
-                  <div style={{ marginTop: 6 }}>
+                <div className="kpi-tile">
+                  <span className="field-label">Local Ollama</span>
+                  <div>
                     <ProvenanceBadge value={system?.ollama.reachable ? "connected" : "offline_or_unreachable"} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="split-pane" style={{ marginBottom: 16 }}>
+                <div className="survey-panel">
+                  <h3 className="section-title">Incident Distribution (WGS84)</h3>
+                  <IncidentSpatialPlot incidents={incidents} onSelect={openIncident} />
+                </div>
+
+                <div className="survey-panel">
+                  <h3 className="section-title">Incidents by Hazard</h3>
+                  <HazardBarChart incidents={incidents} />
+                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--color-border)", fontSize: 12, color: "var(--color-ink-secondary)" }}>
+                    Flood intelligence is the active MVP module. Earthquake, landslide, and fire modules are architected for future expansion.
                   </div>
                 </div>
               </div>
 
               <div className="split-pane">
                 <div className="survey-panel">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                    <h3 className="section-title" style={{ margin: 0 }}>Recent Incidents</h3>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => {
-                        setNav("incidents");
-                        setSelectedIncident(null);
-                        setShowCreateForm(true);
-                      }}
-                    >
-                      New Incident
-                    </button>
-                  </div>
+                  <h3 className="section-title">Recent Incidents</h3>
                   {incidents.length === 0 ? (
                     <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
                       No incidents recorded yet. Create an incident to begin investigation.
@@ -299,7 +359,7 @@ export const App: React.FC = () => {
                     <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>No activity recorded yet.</p>
                   ) : (
                     <div className="mono" style={{ fontSize: 11.5, display: "flex", flexDirection: "column", gap: 6 }}>
-                      {audits.slice(0, 8).map((a) => (
+                      {audits.slice(0, 7).map((a) => (
                         <div key={a.id} style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--color-border)", paddingBottom: 4 }}>
                           <span>{a.action}</span>
                           <span style={{ color: "var(--color-ink-muted)" }}>{a.created_at.slice(11, 19)}</span>
