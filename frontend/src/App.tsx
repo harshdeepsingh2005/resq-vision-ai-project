@@ -495,11 +495,18 @@ export const App: React.FC = () => {
                         {exposureRes && (
                           <div className="mono" style={{ fontSize: 11, marginTop: 8, color: "var(--color-ink-secondary)", display: "flex", flexDirection: "column", gap: 3 }}>
                             <div>status: <strong style={{ color: "var(--color-amber)" }}>{exposureRes.status}</strong></div>
-                            <div>method: {exposureRes.method ?? "N/A"}</div>
+                            <div>method: {exposureRes.method ?? "coarse_bbox_screening"} (Bounding-box screening only)</div>
                             <div>provenance: {exposureRes.dataset_provenance ?? "none"}</div>
                             <div>affected_count: {exposureRes.affected_count ?? "unavailable"}</div>
                             <div>population_field: {String(exposureRes.population_field_available ?? false)}</div>
                             {exposureRes.reason && <div>note: {exposureRes.reason}</div>}
+                            {exposureRes.limitations?.length > 0 && (
+                              <ul style={{ margin: "4px 0 0", paddingLeft: 16 }}>
+                                {exposureRes.limitations.map((lim, idx) => (
+                                  <li key={idx}>{lim}</li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
                         )}
                       </div>

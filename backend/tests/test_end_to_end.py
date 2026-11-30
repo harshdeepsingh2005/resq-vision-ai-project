@@ -15,10 +15,13 @@ from PIL import Image
 from backend.app.core.config import settings
 from backend.app.db.session import Base, engine
 from backend.app.main import app
+from backend.app.models.entities import SatelliteScene
 from backend.app.services.geospatial.geo_service import bbox_intersects, parse_geojson_summary
 from backend.app.services.satellite.satellite_service import (
+    compare_scenes_temporal,
     compute_cloud_mask,
     compute_dem_slope_hillshade,
+    compute_geodesic_pixel_area_m2,
     compute_gpm_accumulation,
     compute_mndwi,
     compute_ndwi,
@@ -33,6 +36,7 @@ def isolated_runtime(tmp_path: Path):
     settings.upload_dir = tmp_path / "uploads"
     settings.overlay_dir = tmp_path / "overlays"
     settings.report_dir = tmp_path / "reports"
+    settings.exposure_dir = tmp_path / "exposure"
     settings.ensure_runtime_dirs()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
@@ -259,25 +263,31 @@ def test_providers_dataset_checkpoint_temporal_and_exposure(tmp_path: Path):
         ds_ver = client.get("/api/v1/datasets/sen1floods11/verify")
         assert ds_ver.status_code == 200
         # Sen1Floods11 official splits share country-level event names, so valid=False -> validation_failed
-        assert ds_ver.json()["stage"] in {"ready_for_training", "validation_failed", "catalogue_only"}
+        assert ds_ver.json()["stage"] == "validation_failed"
+        assert ds_ver.json()["event_leakage_detected"] is True
 
         ckpt_ver = client.get("/api/v1/ml/checkpoint/verify")
         assert ckpt_ver.status_code == 200
-        assert ckpt_ver.json()["maturity_state"] in {"evaluated", "trained", "untrained"}
+        assert ckpt_ver.json()["maturity_state"] == "evaluated"
 
         # Exposure with empty bbox -> explicit invalid_aoi
         bad_exp = client.post("/api/v1/exposure/analyze", json={"bbox": []})
         assert bad_exp.status_code == 200
         assert bad_exp.json()["status"] == "invalid_aoi"
 
+        # Exposure path traversal -> HTTP 400
+        trav = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0], "exposure_dataset_name": "../../etc/passwd"})
+        assert trav.status_code == 400
+
         # Exposure without dataset -> explicit unavailable_no_dataset
         no_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0]})
         assert no_exp.status_code == 200
         assert no_exp.json()["status"] == "unavailable_no_dataset"
+        assert no_exp.json()["method"] == "coarse_bbox_screening"
         assert no_exp.json()["population_field_available"] is False
 
-        # Exposure with real GeoJSON dataset -> real intersection count
-        exp_file = tmp_path / "exposure.geojson"
+        # Exposure with real GeoJSON inside approved exposure_dir -> real intersection count
+        exp_file = settings.exposure_dir / "exposure.geojson"
         exp_file.write_text(json.dumps({
             "type": "FeatureCollection",
             "features": [
@@ -285,19 +295,12 @@ def test_providers_dataset_checkpoint_temporal_and_exposure(tmp_path: Path):
                 {"type": "Feature", "geometry": {"type": "Point", "coordinates": [10.0, 10.0]}, "properties": {"name": "Far Clinic", "population": 50}},
             ],
         }), encoding="utf-8")
-        yes_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0], "exposure_geojson_path": str(exp_file)})
+        yes_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [91.0, 26.0, 92.0, 27.0], "exposure_dataset_name": "exposure.geojson"})
         assert yes_exp.status_code == 200
+        assert yes_exp.json()["method"] == "coarse_bbox_screening"
         assert yes_exp.json()["affected_count"] == 1
         assert yes_exp.json()["population_field_available"] is True
         assert yes_exp.json()["population_estimate"] == 120
-
-        # Temporal comparison rejects identical dates / non-overlapping scenes
-        scenes = client.get("/api/v1/satellite/scenes?limit=5").json()["items"]
-        if len(scenes) >= 2:
-            same_err = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[0]["id"]})
-            assert same_err.status_code == 400
-            comp = client.post("/api/v1/satellite/compare", json={"pre_scene_id": scenes[0]["id"], "post_scene_id": scenes[1]["id"]})
-            assert comp.status_code in (200, 400)
 
 
 def test_manifest_validation_edge_cases(tmp_path: Path):
@@ -339,3 +342,65 @@ def test_manifest_validation_edge_cases(tmp_path: Path):
     r4 = validate_manifest(ok_csv)
     assert r4["valid"] is True
     assert r4["errors"] == []
+
+    # 5. Empty manifest (header only)
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.write_text("image_path,mask_path,event_id,split\n", encoding="utf-8")
+    r5 = validate_manifest(empty_csv)
+    assert r5["valid"] is False
+
+    # 6. Malformed raster file
+    corrupt_img = tmp_path / "corrupt.tif"
+    corrupt_img.write_bytes(b"not-a-valid-tiff-header")
+    corrupt_csv = tmp_path / "corrupt.csv"
+    corrupt_csv.write_text("image_path,mask_path,event_id,split\ncorrupt.tif,mk_a.png,ev1,train\n", encoding="utf-8")
+    r6 = validate_manifest(corrupt_csv)
+    assert r6["valid"] is False
+    assert any("unreadable raster" in e for e in r6["errors"])
+
+
+def _write_test_geotiff(path: Path, lon_min: float, lat_max: float, sx: float = 0.0001, epsg: int = 4326) -> None:
+    import tifffile
+    arr = np.full((2, 16, 16), -18.0, dtype=np.float32)
+    geokeys = (1, 1, 0, 1, 2048, 0, 1, epsg)
+    extratags = [
+        (33550, 12, 3, (sx, sx, 0.0), True),
+        (33922, 12, 6, (0.0, 0.0, 0.0, lon_min, lat_max, 0.0), True),
+        (34735, 3, len(geokeys), geokeys, True),
+    ]
+    tifffile.imwrite(str(path), arr, extratags=extratags)
+
+
+def test_geokeys_latitudes_and_temporal_affine_validation(tmp_path: Path):
+    eq_tif = tmp_path / "eq.tif"
+    hi_tif = tmp_path / "hi.tif"
+    bad_crs_tif = tmp_path / "bad_crs.tif"
+    shifted_tif = tmp_path / "shifted.tif"
+
+    _write_test_geotiff(eq_tif, 10.0, 0.0016, sx=0.0001, epsg=4326)
+    _write_test_geotiff(hi_tif, 10.0, 60.0016, sx=0.0001, epsg=4326)
+    _write_test_geotiff(bad_crs_tif, 10.0, 0.0016, sx=0.0001, epsg=3857)
+    _write_test_geotiff(shifted_tif, 10.0005, 0.0016, sx=0.0001, epsg=4326)
+
+    g_eq = compute_geodesic_pixel_area_m2(eq_tif)
+    g_hi = compute_geodesic_pixel_area_m2(hi_tif)
+    g_bad = compute_geodesic_pixel_area_m2(bad_crs_tif)
+
+    assert g_eq["verified"] is True
+    assert g_eq["method"] == "approximate_geodesic_mean_lat_epsg4326"
+    assert g_hi["verified"] is True
+    # At 60 deg latitude, cos(60) = 0.5 -> pixel area is ~half of equator
+    assert abs((g_hi["pixel_area_m2"] / g_eq["pixel_area_m2"]) - 0.5) < 0.02
+    assert g_bad["verified"] is False
+    assert g_bad["method"] == "unsupported_or_unknown_crs"
+    assert g_bad["pixel_area_m2"] is None
+
+    s1 = SatelliteScene(id="s1", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-01", bbox_json=[10.0, 0.0, 10.0016, 0.0016], crs="EPSG:4326", resolution_m=10.0, file_path=str(eq_tif), metadata_json={})
+    s_shifted = SatelliteScene(id="s2", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-07", bbox_json=[10.0005, 0.0, 10.0021, 0.0016], crs="EPSG:4326", resolution_m=10.0, file_path=str(shifted_tif), metadata_json={})
+    s_bad_crs = SatelliteScene(id="s3", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-07", bbox_json=[10.0, 0.0, 10.0016, 0.0016], crs="EPSG:3857", resolution_m=10.0, file_path=str(bad_crs_tif), metadata_json={})
+
+    with pytest.raises(ValueError, match="Affine tiepoint origins differ"):
+        compare_scenes_temporal(s1, s_shifted)
+
+    with pytest.raises(ValueError, match="Incompatible or unknown CRS"):
+        compare_scenes_temporal(s1, s_bad_crs)

@@ -20,17 +20,55 @@ from backend.app.models.entities import RasterProcessingJob, RasterProduct, Sate
 from backend.app.services.geospatial.geo_service import bbox_intersects
 
 
+def _parse_epsg_from_geokeys(geokeys: Any) -> int | None:
+    """Parse GeographicTypeGeoKey (2048) from GeoKeyDirectoryTag (34735)."""
+    if not geokeys or len(geokeys) < 4:
+        return None
+    num_keys = int(geokeys[3])
+    for i in range(num_keys):
+        base = 4 + i * 4
+        if base + 3 >= len(geokeys):
+            break
+        key_id, tiff_loc, _, val = int(geokeys[base]), int(geokeys[base + 1]), int(geokeys[base + 2]), int(geokeys[base + 3])
+        if key_id == 2048 and tiff_loc == 0:
+            return val
+    return None
+
+
 def compute_geodesic_pixel_area_m2(tif_path: Path) -> dict[str, Any]:
-    """Compute true pixel area in m^2 from GeoTIFF affine scale & tiepoint tags (EPSG:4326)."""
+    """Compute approximate pixel area in m^2 from GeoTIFF GeoKeys, tiepoint, and scale (EPSG:4326)."""
     with tifffile.TiffFile(str(tif_path)) as tif:
         page = tif.pages[0]
         shape = page.shape
         height, width = (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
         scale_tag = page.tags.get("ModelPixelScaleTag")
         tie_tag = page.tags.get("ModelTiepointTag")
-        if not scale_tag or not tie_tag:
-            return {"verified": False, "pixel_area_m2": None, "method": "unverified_no_georef", "sx": None, "sy": None}
+        geokey_tag = page.tags.get("GeoKeyDirectoryTag")
+        epsg = _parse_epsg_from_geokeys(geokey_tag.value if geokey_tag else None)
+
+        if epsg != 4326:
+            return {
+                "verified": False,
+                "crs": f"EPSG:{epsg}" if epsg else "Unknown",
+                "pixel_area_m2": None,
+                "method": "unsupported_or_unknown_crs",
+                "sx": None,
+                "sy": None,
+                "tiepoint_origin": None,
+            }
+        if not scale_tag or not tie_tag or len(scale_tag.value) < 2 or len(tie_tag.value) < 5:
+            return {
+                "verified": False,
+                "crs": "EPSG:4326",
+                "pixel_area_m2": None,
+                "method": "unverified_no_georef",
+                "sx": None,
+                "sy": None,
+                "tiepoint_origin": None,
+            }
+
         sx, sy = float(scale_tag.value[0]), float(scale_tag.value[1])
+        lon_min = float(tie_tag.value[3])
         lat_max = float(tie_tag.value[4])
         lat_min = lat_max - height * sy
         lat_mid = (lat_min + lat_max) / 2.0
@@ -38,10 +76,12 @@ def compute_geodesic_pixel_area_m2(tif_path: Path) -> dict[str, Any]:
         dx_m = sx * 111_320.0 * math.cos(math.radians(lat_mid))
         return {
             "verified": True,
+            "crs": "EPSG:4326",
             "pixel_area_m2": round(dx_m * dy_m, 4),
-            "method": "geodesic_affine_epsg4326",
+            "method": "approximate_geodesic_mean_lat_epsg4326",
             "sx": sx,
             "sy": sy,
+            "tiepoint_origin": [lon_min, lat_max],
             "width": width,
             "height": height,
         }
@@ -329,9 +369,13 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
     pre_geo = compute_geodesic_pixel_area_m2(Path(pre_scene.file_path))
     post_geo = compute_geodesic_pixel_area_m2(Path(post_scene.file_path))
     if not pre_geo["verified"] or not post_geo["verified"]:
-        raise ValueError("Both scenes must carry verified GeoTIFF affine tags.")
+        raise ValueError("Both scenes must carry valid EPSG:4326 GeoKeys and affine tags.")
     if abs(pre_geo["sx"] - post_geo["sx"]) > 1e-7 or abs(pre_geo["sy"] - post_geo["sy"]) > 1e-7:
         raise ValueError("Pixel scales differ between scenes; resample/align before comparing.")
+    pre_orig = pre_geo["tiepoint_origin"]
+    post_orig = post_geo["tiepoint_origin"]
+    if abs(pre_orig[0] - post_orig[0]) > pre_geo["sx"] * 0.5 or abs(pre_orig[1] - post_orig[1]) > pre_geo["sy"] * 0.5:
+        raise ValueError("Affine tiepoint origins differ; grids are misaligned.")
 
     pre_arr = tifffile.imread(pre_scene.file_path)
     post_arr = tifffile.imread(post_scene.file_path)

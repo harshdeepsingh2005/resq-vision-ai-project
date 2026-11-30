@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("./runtime/uploads")
     overlay_dir: Path = Path("./runtime/overlays")
     report_dir: Path = Path("./runtime/reports")
+    exposure_dir: Path = Path("./runtime/exposure")
     knowledge_dir: Path = Path("./knowledge")
     ml_checkpoint_path: Path = Path("./ml/checkpoints/unet_flood_baseline.pt")
     max_upload_mb: int = 15
@@ -32,6 +33,7 @@ class Settings(BaseSettings):
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self.overlay_dir.mkdir(parents=True, exist_ok=True)
         self.report_dir.mkdir(parents=True, exist_ok=True)
+        self.exposure_dir.mkdir(parents=True, exist_ok=True)
         if self.database_url.startswith("sqlite:///"):
             db_path = Path(self.database_url.replace("sqlite:///", "", 1))
             db_path.parent.mkdir(parents=True, exist_ok=True)

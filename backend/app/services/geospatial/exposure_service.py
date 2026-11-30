@@ -17,7 +17,7 @@ def analyze_exposure(
     if len(flood_bbox) != 4:
         return {
             "status": "invalid_aoi",
-            "method": "geojson_bbox_intersection",
+            "method": "coarse_bbox_screening",
             "dataset_provenance": None,
             "reason": "A valid 4-element [minLon, minLat, maxLon, maxLat] scene bbox or drawn AOI is required.",
             "affected_features": [],
@@ -32,7 +32,7 @@ def analyze_exposure(
     if exposure_geojson_path is None or not exposure_geojson_path.exists():
         return {
             "status": "unavailable_no_dataset",
-            "method": "geojson_bbox_intersection",
+            "method": "coarse_bbox_screening",
             "dataset_provenance": None,
             "reason": "No local population, building, road, or critical-infrastructure GeoJSON dataset is loaded.",
             "affected_features": [],
@@ -85,14 +85,14 @@ def analyze_exposure(
 
     return {
         "status": "completed",
-        "method": "geojson_bbox_intersection",
-        "dataset_provenance": str(exposure_geojson_path),
+        "method": "coarse_bbox_screening",
+        "dataset_provenance": str(exposure_geojson_path.name),
         "affected_count": len(affected),
         "population_field_available": has_pop_field,
         "population_estimate": pop_sum if has_pop_field else None,
         "affected_features": affected[:50],
         "limitations": [
-            "Bounding-box intersection is a coarse screening check; verify individual structures on high-resolution imagery.",
+            "Bounding-box screening only (not exact polygon intersection); verify structures on high-resolution imagery.",
             "Do not treat intersecting roads as safe or passable.",
         ],
     }

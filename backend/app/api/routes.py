@@ -1068,8 +1068,14 @@ def verify_checkpoint_integrity() -> dict:
 @router.post("/exposure/analyze")
 def run_exposure_analysis(payload: dict) -> dict:
     bbox = payload.get("bbox", [])
-    path_str = payload.get("exposure_geojson_path")
-    exp_path = Path(path_str) if path_str else None
+    rel_name = payload.get("exposure_dataset_name") or payload.get("exposure_geojson_path")
+    exp_path: Path | None = None
+    if rel_name:
+        base_dir = settings.exposure_dir.resolve()
+        candidate = (base_dir / str(rel_name)).resolve()
+        if base_dir not in candidate.parents and candidate != base_dir:
+            raise HTTPException(status_code=400, detail="Invalid exposure dataset path; must reside inside approved exposure directory.")
+        exp_path = candidate
     return analyze_exposure(bbox, exp_path)
 
 
