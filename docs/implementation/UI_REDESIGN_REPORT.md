@@ -29,3 +29,4 @@
   - `POST /api/v1/satellite/scenes/Ghana_103272_S1Hand/segment` -> `201` (`estimated_flood_area_km2: 0.3417`, `area_calculation_method: approximate_geodesic_mean_lat_epsg4326`, `pixel_area_m2: 98.0175`, `device: mps`).
 - **Interactive Browser Screenshot Check**:
   - Blocked in this environment because Chrome remote debugging (`DevToolsActivePort`) was not enabled; manual visual inspection and screenshot capture in Chrome remain for the operator.
+

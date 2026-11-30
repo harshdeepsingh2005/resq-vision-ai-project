@@ -76,6 +76,7 @@ export const GeospatialMap: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapLoadedRef = useRef(false);
   const loadedRasterIdsRef = useRef<string[]>([]);
 
   const [cursorCoords, setCursorCoords] = useState<[number, number] | null>(null);
@@ -199,11 +200,20 @@ export const GeospatialMap: React.FC<Props> = ({
       }
     });
 
+    map.on("load", () => {
+      mapLoadedRef.current = true;
+    });
+
+    map.on("error", (e: maplibregl.ErrorEvent) => {
+      console.error("MapLibre error:", e?.error ?? e);
+    });
+
     const ro = new ResizeObserver(() => map.resize());
     ro.observe(containerRef.current);
 
     mapRef.current = map;
     return () => {
+      mapLoadedRef.current = false;
       ro.disconnect();
       map.remove();
       mapRef.current = null;
@@ -222,21 +232,25 @@ export const GeospatialMap: React.FC<Props> = ({
       map.setPaintProperty("base-rivers", "line-color", dark ? "#155E75" : "#38BDF8");
       map.setPaintProperty("base-countries", "line-color", dark ? "#263449" : "#94A3B8");
     };
-    if (map.isStyleLoaded()) applyTheme();
+    if (mapLoadedRef.current || map.isStyleLoaded()) applyTheme();
     else map.once("load", applyTheme);
   }, [theme]);
 
   // Layer visibility sync
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    map.setLayoutProperty("base-land", "visibility", layerVis.land ? "visible" : "none");
-    map.setLayoutProperty("base-lakes", "visibility", layerVis.lakes ? "visible" : "none");
-    map.setLayoutProperty("base-rivers", "visibility", layerVis.rivers ? "visible" : "none");
-    map.setLayoutProperty("base-countries", "visibility", layerVis.countries ? "visible" : "none");
-    map.setLayoutProperty("scene-fills", "visibility", layerVis.scenes ? "visible" : "none");
-    map.setLayoutProperty("scene-outlines", "visibility", layerVis.scenes ? "visible" : "none");
-    map.setLayoutProperty("incident-points", "visibility", layerVis.incidents ? "visible" : "none");
+    if (!map) return;
+    const syncVis = () => {
+      map.setLayoutProperty("base-land", "visibility", layerVis.land ? "visible" : "none");
+      map.setLayoutProperty("base-lakes", "visibility", layerVis.lakes ? "visible" : "none");
+      map.setLayoutProperty("base-rivers", "visibility", layerVis.rivers ? "visible" : "none");
+      map.setLayoutProperty("base-countries", "visibility", layerVis.countries ? "visible" : "none");
+      map.setLayoutProperty("scene-fills", "visibility", layerVis.scenes ? "visible" : "none");
+      map.setLayoutProperty("scene-outlines", "visibility", layerVis.scenes ? "visible" : "none");
+      map.setLayoutProperty("incident-points", "visibility", layerVis.incidents ? "visible" : "none");
+    };
+    if (mapLoadedRef.current || map.isStyleLoaded()) syncVis();
+    else map.once("load", syncVis);
   }, [layerVis]);
 
   // Sync scenes & incidents GeoJSON
@@ -270,42 +284,47 @@ export const GeospatialMap: React.FC<Props> = ({
       }
     };
 
-    if (map.isStyleLoaded()) applyData();
+    if (mapLoadedRef.current || map.isStyleLoaded()) applyData();
     else map.once("load", applyData);
   }, [scenes, incidents]);
 
   // Sync multi-vertex AOI & Measure overlays
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
 
-    const aoiSrc = map.getSource("aoi") as maplibregl.GeoJSONSource | undefined;
-    if (aoiSrc) {
-      if (aoiPts.length >= 3) {
-        const ring = [...aoiPts, aoiPts[0]];
-        aoiSrc.setData({
-          type: "FeatureCollection",
-          features: [{ type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} }],
-        });
-      } else if (aoiPts.length === 2) {
-        aoiSrc.setData({
-          type: "FeatureCollection",
-          features: [{ type: "Feature", geometry: { type: "LineString", coordinates: aoiPts }, properties: {} }],
-        });
-      } else {
-        aoiSrc.setData({ type: "FeatureCollection", features: [] });
+    const syncOverlays = () => {
+      const aoiSrc = map.getSource("aoi") as maplibregl.GeoJSONSource | undefined;
+      if (aoiSrc) {
+        if (aoiPts.length >= 3) {
+          const ring = [...aoiPts, aoiPts[0]];
+          aoiSrc.setData({
+            type: "FeatureCollection",
+            features: [{ type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} }],
+          });
+        } else if (aoiPts.length === 2) {
+          aoiSrc.setData({
+            type: "FeatureCollection",
+            features: [{ type: "Feature", geometry: { type: "LineString", coordinates: aoiPts }, properties: {} }],
+          });
+        } else {
+          aoiSrc.setData({ type: "FeatureCollection", features: [] });
+        }
       }
-    }
 
-    const mSrc = map.getSource("measure") as maplibregl.GeoJSONSource | undefined;
-    if (mSrc) {
-      mSrc.setData({
-        type: "FeatureCollection",
-        features: measurePts.length >= 2
-          ? [{ type: "Feature", geometry: { type: "LineString", coordinates: measurePts }, properties: {} }]
-          : [],
-      });
-    }
+      const mSrc = map.getSource("measure") as maplibregl.GeoJSONSource | undefined;
+      if (mSrc) {
+        mSrc.setData({
+          type: "FeatureCollection",
+          features: measurePts.length >= 2
+            ? [{ type: "Feature", geometry: { type: "LineString", coordinates: measurePts }, properties: {} }]
+            : [],
+        });
+      }
+    };
+
+    if (mapLoadedRef.current || map.isStyleLoaded()) syncOverlays();
+    else map.once("load", syncOverlays);
   }, [aoiPts, aoiClosed, measurePts]);
 
   // Zoom to selected incident or scene
@@ -325,7 +344,7 @@ export const GeospatialMap: React.FC<Props> = ({
         map.flyTo({ center: [inc.location.longitude, inc.location.latitude], zoom: 11, duration: 500 });
       }
     }
-  }, [selectedIncidentId, selectedSceneId]);
+  }, [selectedIncidentId, selectedSceneId, scenes, incidents]);
 
   // Sync multiple independent raster layers
   useEffect(() => {
@@ -365,7 +384,7 @@ export const GeospatialMap: React.FC<Props> = ({
       }
     };
 
-    if (map.isStyleLoaded()) syncRasters();
+    if (mapLoadedRef.current || map.isStyleLoaded()) syncRasters();
     else map.once("load", syncRasters);
   }, [rasterLayers]);
 
