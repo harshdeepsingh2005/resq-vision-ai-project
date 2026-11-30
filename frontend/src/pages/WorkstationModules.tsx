@@ -92,7 +92,11 @@ export const VisionLabModule: React.FC<{
     models: Array<{ id: string; name: string; version: string; weights_digest: string; maturity_state: string; dataset_version: string }>;
     training_runs: Array<{ id: string; model_name: string; status: string; metrics: Record<string, unknown> }>;
   } | null;
-}> = ({ datasets, ml }) => (
+}> = ({ datasets, ml }) => {
+  const [dsVerify, setDsVerify] = useState<Record<string, { stage: string; valid: boolean; total_samples?: number }>>({});
+  const [ckptVerify, setCkptVerify] = useState<{ maturity_state: string; weights_digest?: string; test_metrics?: Record<string, unknown> } | null>(null);
+
+  return (
   <div>
     <h2 className="page-title">Vision Laboratory</h2>
     <p className="page-subtitle">
@@ -117,8 +121,34 @@ export const VisionLabModule: React.FC<{
       <div className="survey-panel">
         <div className="field-label">Training Runs Recorded</div>
         <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{ml?.training_runs.length ?? 0}</div>
+        <button
+          className="btn btn-secondary"
+          style={{ height: 28, marginTop: 8 }}
+          onClick={async () => {
+            const res = await api.verifyCheckpoint();
+            setCkptVerify(res);
+          }}
+        >
+          Verify Checkpoint
+        </button>
+        {ckptVerify && (
+          <div className="mono" style={{ fontSize: 11, marginTop: 6, color: "var(--color-cyan-bright)" }}>
+            {ckptVerify.maturity_state} · {ckptVerify.weights_digest}
+          </div>
+        )}
       </div>
     </div>
+
+    {ml?.training_runs && ml.training_runs.length > 0 && (
+      <div className="survey-panel" style={{ marginBottom: 16 }}>
+        <h3 className="section-title">Evaluated Training Runs</h3>
+        {ml.training_runs.map((r) => (
+          <div key={r.id} className="mono" style={{ fontSize: 11.5, color: "var(--color-ink-secondary)" }}>
+            <strong>{r.model_name}</strong> [{r.status}] · mean_iou={String(r.metrics?.mean_iou ?? "N/A")} · mean_dice={String(r.metrics?.mean_dice ?? "N/A")} · flood_iou={String(r.metrics?.class_1_iou ?? "N/A")}
+          </div>
+        ))}
+      </div>
+    )}
 
     <div className="survey-panel" style={{ marginBottom: 16 }}>
       <h3 className="section-title">Dataset Catalogue</h3>
@@ -129,6 +159,7 @@ export const VisionLabModule: React.FC<{
             <th>Modality</th>
             <th>Licence</th>
             <th>Status</th>
+            <th>Integrity Check</th>
             <th>Notes</th>
           </tr>
         </thead>
@@ -138,7 +169,19 @@ export const VisionLabModule: React.FC<{
               <td><strong>{d.name}</strong> <span className="mono">({d.version})</span></td>
               <td className="mono">{d.modality}</td>
               <td>{d.licence}</td>
-              <td><ProvenanceBadge value={d.status} /></td>
+              <td><ProvenanceBadge value={dsVerify[d.id]?.stage ?? d.status} /></td>
+              <td>
+                <button
+                  className="btn btn-secondary"
+                  style={{ height: 26, padding: "2px 8px" }}
+                  onClick={async () => {
+                    const res = await api.verifyDataset(d.id);
+                    setDsVerify((prev) => ({ ...prev, [d.id]: res }));
+                  }}
+                >
+                  Verify
+                </button>
+              </td>
               <td style={{ color: "var(--color-ink-secondary)" }}>{d.notes}</td>
             </tr>
           ))}
@@ -146,7 +189,8 @@ export const VisionLabModule: React.FC<{
       </table>
     </div>
   </div>
-);
+  );
+};
 
 export const AIWorkbenchModule: React.FC<{ system: SystemStatus | null }> = ({ system }) => {
   const [query, setQuery] = useState("flood access route verification");

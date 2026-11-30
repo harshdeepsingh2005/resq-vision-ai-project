@@ -410,12 +410,68 @@ export const api = {
     request<{
       product_id: string;
       image_url: string;
+      geotiff_url?: string;
       bbox: number[];
       crs: string;
       estimated_flood_area_km2: number;
       prediction: CVAnalysis["prediction"];
     }>(`/satellite/scenes/${encodeURIComponent(sceneId)}/segment`, {
       method: "POST",
+    }),
+  listSatelliteProviders: () =>
+    request<{
+      items: Array<{
+        provider_id: string;
+        platform: string;
+        sensor: string;
+        supported_presets: string[];
+        licence: string;
+        offline_ready: boolean;
+        notes: string;
+      }>;
+    }>("/satellite/providers"),
+  compareSatelliteScenes: (pre_scene_id: string, post_scene_id: string) =>
+    request<{
+      pre_scene_id: string;
+      pre_acquisition_at: string;
+      post_scene_id: string;
+      post_acquisition_at: string;
+      valid_pixels: number;
+      pre_water_km2: number;
+      post_water_km2: number;
+      delta_km2: number;
+      new_water_km2: number;
+      receded_water_km2: number;
+      caveat: string;
+    }>("/satellite/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pre_scene_id, post_scene_id }),
+    }),
+  verifyDataset: (datasetId: string) =>
+    request<{ dataset_id: string; stage: string; valid: boolean; total_samples?: number; errors: string[] }>(
+      `/datasets/${encodeURIComponent(datasetId)}/verify`
+    ),
+  verifyCheckpoint: () =>
+    request<{
+      exists: boolean;
+      valid: boolean;
+      weights_digest?: string;
+      maturity_state: string;
+      dataset_provenance?: string;
+      test_metrics?: Record<string, unknown>;
+    }>("/ml/checkpoint/verify"),
+  analyzeExposure: (bbox: number[], exposure_geojson_path?: string) =>
+    request<{
+      status: string;
+      reason?: string;
+      affected_count: number | null;
+      population_estimate: number | null;
+      limitations: string[];
+    }>("/exposure/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bbox, exposure_geojson_path }),
     }),
   exportMapGeoJSON: (payload: Record<string, unknown>) =>
     request<{ id: string; download_url: string }>("/map/export", {

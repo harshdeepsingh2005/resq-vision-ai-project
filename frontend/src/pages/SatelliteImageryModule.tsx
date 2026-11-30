@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ProvenanceBadge } from "../components/ProvenanceBadge";
 import { api, type SatelliteScene } from "../services/api";
 
@@ -24,8 +24,16 @@ export const SatelliteImageryModule: React.FC<Props> = ({
   const [leftImg, setLeftImg] = useState<string | null>(null);
   const [rightImg, setRightImg] = useState<string | null>(null);
   const [swipePct, setSwipePct] = useState(50);
-  const [segSummary, setSegSummary] = useState<{ areaKm2: number; digest: string; state: string } | null>(null);
+  const [segSummary, setSegSummary] = useState<{ areaKm2: number; digest: string; state: string; geotiffUrl?: string } | null>(null);
+  const [providers, setProviders] = useState<Array<{ provider_id: string; platform: string; sensor: string; offline_ready: boolean; notes: string }>>([]);
+  const [comparePre, setComparePre] = useState("");
+  const [comparePost, setComparePost] = useState("");
+  const [compareResult, setCompareResult] = useState<{ delta_km2: number; new_water_km2: number; receded_water_km2: number; caveat: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.listSatelliteProviders().then((r) => setProviders(r.items)).catch(() => {});
+  }, []);
 
   const filtered = scenes.filter(
     (s) =>
@@ -62,6 +70,7 @@ export const SatelliteImageryModule: React.FC<Props> = ({
         areaKm2: res.estimated_flood_area_km2,
         digest: res.prediction.model?.weights_digest ?? "unknown",
         state: res.prediction.model?.maturity_state ?? "evaluated",
+        geotiffUrl: res.geotiff_url,
       });
       onOverlayToMap({
         imageUrl: res.image_url,
@@ -245,10 +254,81 @@ export const SatelliteImageryModule: React.FC<Props> = ({
                 <div>est_flood_area: <strong>{segSummary.areaKm2} km²</strong></div>
                 <div>checkpoint: {segSummary.digest}</div>
               </div>
+              {segSummary.geotiffUrl && (
+                <a className="btn btn-secondary" style={{ height: 28, marginTop: 8 }} href={segSummary.geotiffUrl} download>
+                  Export GeoTIFF Mask
+                </a>
+              )}
             </div>
           )}
+
+          <div style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--color-border)" }}>
+            <h4 className="section-title">Temporal Comparison</h4>
+            <div className="field-group">
+              <label className="field-label">Pre-Event Scene</label>
+              <select className="select" value={comparePre} onChange={(e) => setComparePre(e.target.value)}>
+                <option value="">Select scene...</option>
+                {scenes.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              </select>
+            </div>
+            <div className="field-group">
+              <label className="field-label">Post-Event Scene</label>
+              <select className="select" value={comparePost} onChange={(e) => setComparePost(e.target.value)}>
+                <option value="">Select scene...</option>
+                {scenes.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              </select>
+            </div>
+            <button
+              className="btn btn-secondary"
+              style={{ height: 28 }}
+              disabled={!comparePre || !comparePost}
+              onClick={async () => {
+                try {
+                  const res = await api.compareSatelliteScenes(comparePre, comparePost);
+                  setCompareResult(res);
+                } catch (err) {
+                  onError(err instanceof Error ? err.message : "Comparison failed.");
+                }
+              }}
+            >
+              Compare Dates
+            </button>
+            {compareResult && (
+              <div className="mono" style={{ fontSize: 11, marginTop: 8 }}>
+                <div>delta: {compareResult.delta_km2} km²</div>
+                <div>new_water: {compareResult.new_water_km2} km²</div>
+                <div>receded: {compareResult.receded_water_km2} km²</div>
+              </div>
+            )}
+          </div>
         </aside>
       </div>
+
+      {providers.length > 0 && (
+        <div className="survey-panel" style={{ marginTop: 14 }}>
+          <h3 className="section-title">Multi-Satellite Provider Adapters</h3>
+          <table className="survey-table">
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>Sensor</th>
+                <th>Offline Ready</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {providers.map((p) => (
+                <tr key={p.provider_id}>
+                  <td><strong>{p.platform}</strong></td>
+                  <td className="mono">{p.sensor}</td>
+                  <td><ProvenanceBadge value={p.offline_ready ? "ready" : "awaiting_local_data"} /></td>
+                  <td style={{ color: "var(--color-ink-secondary)" }}>{p.notes}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };

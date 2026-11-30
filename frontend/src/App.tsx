@@ -101,6 +101,7 @@ export const App: React.FC = () => {
   const [layers, setLayers] = useState<any[]>([]);
   const [resources, setResources] = useState<any[]>([]);
   const [audits, setAudits] = useState<any[]>([]);
+  const [exposureRes, setExposureRes] = useState<{ status: string; reason?: string; affected_count: number | null } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -457,9 +458,26 @@ export const App: React.FC = () => {
                     {inspectorTab === "exposure" && (
                       <div style={{ fontSize: 12 }}>
                         <h4 className="section-title">Exposure &amp; Resources</h4>
-                        <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
+                        <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
                           Local layers: {layers.length} · Registered resources: {resources.length}. Population exposure is never invented without supporting datasets.
                         </p>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ height: 28 }}
+                          onClick={async () => {
+                            const bbox = activeScene?.bbox.length === 4 ? activeScene.bbox : [91.0, 26.0, 92.0, 27.0];
+                            const res = await api.analyzeExposure(bbox);
+                            setExposureRes(res);
+                          }}
+                        >
+                          Run Exposure Check
+                        </button>
+                        {exposureRes && (
+                          <div className="mono" style={{ fontSize: 11, marginTop: 8, color: "var(--color-amber)" }}>
+                            status: {exposureRes.status}
+                            {exposureRes.reason ? ` — ${exposureRes.reason}` : ""}
+                          </div>
+                        )}
                       </div>
                     )}
 
