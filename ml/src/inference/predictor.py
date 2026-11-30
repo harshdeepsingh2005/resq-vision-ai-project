@@ -1,0 +1,132 @@
+"""Versioned CV inference wrapper producing typed predictions and overlay PNGs."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from PIL import Image
+
+from ml.src.datasets.flood_dataset import preprocess_image
+from ml.src.models.unet import UNet
+
+MODEL_NAME = "unet_flood_baseline"
+MODEL_VERSION = "0.1.0"
+
+
+class FloodSegmentationPredictor:
+    """Runs local PyTorch U-Net inference and saves translucent flood-mask overlays."""
+
+    def __init__(
+        self,
+        checkpoint_path: Path | None = None,
+        image_size: int = 256,
+        flood_threshold: float = 0.5,
+    ) -> None:
+        self.image_size = image_size
+        self.flood_threshold = flood_threshold
+        self.device = torch.device("cpu")
+        self.model = UNet(in_channels=3, num_classes=2, base_channels=32).to(self.device)
+        self.weights_loaded = False
+        self.weights_digest = "untrained_baseline_init"
+
+        if checkpoint_path is not None and checkpoint_path.exists():
+            payload = torch.load(checkpoint_path, map_location=self.device)
+            self.model.load_state_dict(payload["model_state_dict"])
+            self.weights_loaded = True
+            self.weights_digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()[:16]
+
+        self.model.eval()
+
+    def predict(
+        self,
+        image_path: Path,
+        overlay_path: Path,
+        analysis_id: str,
+        incident_id: str,
+        media_id: str,
+    ) -> dict[str, Any]:
+        """Run segmentation on an image file, write overlay PNG, and return typed contract."""
+        with Image.open(image_path) as img:
+            orig_w, orig_h = img.size
+            tensor = preprocess_image(img, image_size=self.image_size).unsqueeze(0).to(self.device)
+            base_rgba = img.convert("RGBA")
+
+        with torch.no_grad():
+            logits = self.model(tensor)
+            probs = torch.softmax(logits, dim=1)[0]
+            flood_prob = probs[1].cpu().numpy()
+
+        # Resize probability map back to original image dimensions for faithful overlay
+        prob_img = Image.fromarray((flood_prob * 255.0).astype(np.uint8), mode="L").resize(
+            (orig_w, orig_h), Image.Resampling.BILINEAR
+        )
+        prob_arr = np.asarray(prob_img, dtype=np.float32) / 255.0
+        flood_mask = prob_arr >= self.flood_threshold
+        flood_fraction = float(np.mean(flood_mask))
+        mean_flood_score = float(np.mean(prob_arr[flood_mask])) if np.any(flood_mask) else 0.0
+
+        # Build translucent Hydro Slate / Maritime Teal overlay (#0F4C5C / #3B6E8C)
+        overlay_rgba = np.zeros((orig_h, orig_w, 4), dtype=np.uint8)
+        overlay_rgba[flood_mask] = [59, 110, 140, 145]
+        overlay_img = Image.alpha_composite(
+            base_rgba,
+            Image.fromarray(overlay_rgba, mode="RGBA"),
+        )
+        overlay_path.parent.mkdir(parents=True, exist_ok=True)
+        overlay_img.save(overlay_path, format="PNG")
+
+        quality_flags = ["needs_human_review"]
+        if not self.weights_loaded:
+            quality_flags.append("untrained_baseline_weights")
+        if 0.0 < mean_flood_score < 0.65:
+            quality_flags.append("low_confidence_score")
+
+        limitations = [
+            "Model scores are uncalibrated softmax outputs, not calibrated probabilities.",
+            "Flood-extent segmentation does not estimate water depth, velocity, or structural damage.",
+        ]
+        if not self.weights_loaded:
+            limitations.append(
+                "No trained checkpoint was found on disk; output reflects uncalibrated baseline initialization."
+            )
+
+        return {
+            "analysis_id": analysis_id,
+            "incident_id": incident_id,
+            "task": "semantic_segmentation",
+            "model": {
+                "name": MODEL_NAME,
+                "version": MODEL_VERSION,
+                "weights_digest": self.weights_digest,
+                "weights_loaded": self.weights_loaded,
+            },
+            "input": {
+                "media_id": media_id,
+                "width": orig_w,
+                "height": orig_h,
+            },
+            "predictions": {
+                "classes": [
+                    {
+                        "label": "flood_water",
+                        "pixel_fraction": round(flood_fraction, 4),
+                        "mean_score": round(mean_flood_score, 4),
+                        "confidence_summary": "uncalibrated_model_score",
+                    },
+                    {
+                        "label": "background",
+                        "pixel_fraction": round(1.0 - flood_fraction, 4),
+                        "mean_score": round(float(np.mean(1.0 - prob_arr[~flood_mask])) if np.any(~flood_mask) else 0.0, 4),
+                        "confidence_summary": "uncalibrated_model_score",
+                    },
+                ],
+                "overlay_uri": str(overlay_path),
+            },
+            "quality_flags": quality_flags,
+            "limitations": limitations,
+        }
+

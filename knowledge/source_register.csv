@@ -1,0 +1,5 @@
+source_id,title,publisher,published_at,source_url,hazard_type,region,licence,is_active,filename
+SRC-NDMA-FLOOD-2019,National Disaster Management Guidelines: Management of Floods (Operational Reference Excerpt),National Disaster Management Authority (NDMA),2019-01-01,https://ndma.gov.in/Natural-Hazards/Floods,flood,India,Public Government Guidance,true,ndma_flood_guidance.md
+SRC-UNDRR-WORDS-2020,Words into Action: Flood Hazard & Rapid Needs Assessment Principles,UN Office for Disaster Risk Reduction (UNDRR),2020-06-15,https://www.undrr.org/words-into-action,flood,Global,CC BY-NC-SA 3.0 IGO,true,undrr_flood_assessment.md
+SRC-WMO-FLOOD-2021,Community-Based Flood Forecasting and Warning Verification Guide,World Meteorological Organization (WMO),2021-03-10,https://public.wmo.int/,flood,Global,WMO Open Access,true,wmo_flood_verification.md
+

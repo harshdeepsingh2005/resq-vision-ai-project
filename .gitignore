@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+.vite/
+
+# Runtime & Data
+runtime/
+*.db
+*.sqlite3
+.env
+
+# ML weights & datasets
+ml/checkpoints/*.pt
+ml/checkpoints/*.pth
+ml/checkpoints/*.onnx
+ml/data/raw/
+ml/data/processed/
+

@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30T18:06:30+05:30",
+  "title": "Design System: ResQ-Vision AI (Electric Signal)",
+  "extensions": {
+    "colorMeta": {
+      "electric-cyan": {
+        "role": "primary",
+        "displayName": "Electric Cyan",
+        "canonical": "oklch(72% 0.14 205)",
+        "tonalRamp": ["#041E26", "#083344", "#0E4F66", "#0891B2", "#06B6D4", "#22D3EE", "#67E8F9", "#CFFAFE"]
+      },
+      "vivid-coral": {
+        "role": "semantic",
+        "displayName": "Vivid Coral",
+        "canonical": "oklch(64% 0.22 15)",
+        "tonalRamp": ["#2D0611", "#4C0519", "#881337", "#BE123C", "#FF4D6D", "#FB7185", "#FDA4AF", "#FFE4E6"]
+      },
+      "acid-lime": {
+        "role": "semantic",
+        "displayName": "Acid Lime",
+        "canonical": "oklch(76% 0.19 130)",
+        "tonalRamp": ["#111F03", "#1A2E05", "#365314", "#4D7C0F", "#65A30D", "#84CC16", "#A3E635", "#ECFCCB"]
+      },
+      "electric-violet": {
+        "role": "semantic",
+        "displayName": "Electric Violet",
+        "canonical": "oklch(59% 0.22 290)",
+        "tonalRamp": ["#1E0945", "#2E1065", "#4C1D95", "#6D28D9", "#8B5CF6", "#A78BFA", "#C4B5FD", "#EDE9FE"]
+      },
+      "solar-amber": {
+        "role": "semantic",
+        "displayName": "Solar Amber",
+        "canonical": "oklch(75% 0.17 70)",
+        "tonalRamp": ["#2A1802", "#451A03", "#78350F", "#B45309", "#D97706", "#F59E0B", "#FBBF24", "#FEF3C7"]
+      },
+      "obsidian-ground": {
+        "role": "neutral",
+        "displayName": "Obsidian Ground",
+        "canonical": "oklch(16% 0.02 260)",
+        "tonalRamp": ["#070A12", "#0B0F19", "#111827", "#182234", "#1E293B", "#334155", "#64748B", "#F8FAFC"]
+      }
+    },
+    "shadows": [
+      { "name": "cyan-glow", "value": "0 0 0 2px #0B0F19, 0 0 0 4px #06B6D4", "purpose": "High-contrast focus ring." }
+    ],
+    "motion": [
+      { "name": "ease-signal", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "Crisp 150ms UI transitions." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Electric Cyan primary CTA with dark obsidian ink.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Run Flood Segmentation</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 10px 18px; background: #06B6D4; color: #0B0F19; border: none; border-radius: 8px; font-weight: 600; font-size: 12px; cursor: pointer; } .ds-btn-primary:hover { background: #22D3EE; }"
+    },
+    {
+      "name": "Provenance Pills",
+      "kind": "chip",
+      "refersTo": "badge-provenance",
+      "description": "High-contrast poppy epistemic pills.",
+      "html": "<div class=\"ds-pills\"><span class=\"ds-pill ds-violet\">model_predicted</span><span class=\"ds-pill ds-lime\">human_verified</span><span class=\"ds-pill ds-coral\">rejected</span></div>",
+      "css": ".ds-pills { display: flex; gap: 8px; } .ds-pill { padding: 3px 10px; border-radius: 9999px; font-family: monospace; font-size: 11px; font-weight: 600; } .ds-violet { background: #2E1065; color: #C4B5FD; border: 1px solid #6D28D9; } .ds-lime { background: #1A2E05; color: #A3E635; border: 1px solid #4D7C0F; } .ds-coral { background: #3B0D19; color: #FDA4AF; border: 1px solid #BE123C; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Electric Signal",
+    "overview": "ResQ-Vision AI trades muted paper tones for a high-contrast, modern Electric Signal workspace: deep obsidian surfaces (#0B0F19 / #111827) that make satellite imagery, flood-segmentation overlays, and telemetry pop with unmistakable clarity.",
+    "keyCharacteristics": [
+      "Deep obsidian canvas (#0B0F19) with layered slate surfaces (#111827 and #182234).",
+      "High-saturation poppy signal accents (#06B6D4, #FF4D6D, #84CC16, #8B5CF6, #F59E0B).",
+      "Crisp 1px slate borders (#1E293B) and modern 8px–12px card radii."
+    ],
+    "rules": [
+      { "name": "The Poppy Signal Rule", "body": "High-saturation accents live on dark obsidian surfaces where they achieve maximum contrast; never flood large background panels with neon fills.", "section": "colors" },
+      { "name": "The Epistemic Glow Rule", "body": "Model predictions stay Electric Violet (#8B5CF6) until a human reviewer explicitly confirms them into Acid Lime (#84CC16).", "section": "colors" }
+    ],
+    "dos": [
+      "Do keep the \"Decision-Support Prototype — Advisory Only — Human Review Required\" banner visible in the header.",
+      "Do pair every status colour with an explicit text label.",
+      "Do keep dark obsidian ink (#0B0F19) on Electric Cyan (#06B6D4) and Acid Lime (#84CC16) buttons for ≥7:1 contrast."
+    ],
+    "donts": [
+      "Don't turn model_predicted violet badges into human_verified lime before human review.",
+      "Don't use white text on bright cyan or lime fills.",
+      "Don't hide missing coordinates or untrained-model disclaimers."
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+model:
+  name: unet_flood_baseline
+  version: "0.1.0"
+  task: semantic_segmentation
+  in_channels: 3
+  num_classes: 2
+  base_channels: 32
+  classes:
+    - id: 0
+      label: background
+    - id: 1
+      label: flood_water
+
+data:
+  image_size: 256
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+
+training:
+  seed: 42
+  batch_size: 4
+  epochs: 10
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  checkpoint_path: ml/checkpoints/unet_flood_baseline.pt
+
+inference:
+  flood_threshold: 0.5
+  low_confidence_margin: 0.15
+
