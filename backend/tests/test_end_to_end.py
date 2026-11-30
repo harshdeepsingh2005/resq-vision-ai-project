@@ -404,3 +404,42 @@ def test_geokeys_latitudes_and_temporal_affine_validation(tmp_path: Path):
 
     with pytest.raises(ValueError, match="Incompatible or unknown CRS"):
         compare_scenes_temporal(s1, s_bad_crs)
+
+    # Sub-pixel (0.25px) shift must now be rejected (tighter than old 0.5px tolerance)
+    subpx_tif = tmp_path / "subpx.tif"
+    _write_test_geotiff(subpx_tif, 10.000025, 0.0016, sx=0.0001, epsg=4326)
+    s_subpx = SatelliteScene(id="s_subpx", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-07", bbox_json=[10.000025, 0.0, 10.001625, 0.0016], crs="EPSG:4326", resolution_m=10.0, file_path=str(subpx_tif), metadata_json={})
+    with pytest.raises(ValueError, match="Affine tiepoint origins differ"):
+        compare_scenes_temporal(s1, s_subpx)
+
+    # Different pixel scales must be rejected
+    scale2_tif = tmp_path / "scale2.tif"
+    _write_test_geotiff(scale2_tif, 10.0, 0.0032, sx=0.0002, epsg=4326)
+    s_scale2 = SatelliteScene(id="s_scale2", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-07", bbox_json=[10.0, 0.0, 10.0032, 0.0032], crs="EPSG:4326", resolution_m=20.0, file_path=str(scale2_tif), metadata_json={})
+    with pytest.raises(ValueError, match="Pixel scales differ"):
+        compare_scenes_temporal(s1, s_scale2)
+
+    # Rotated grid (ModelTransformationTag 34264) & missing georef validation
+    import tifffile
+    from backend.app.services.satellite.satellite_service import extract_geotiff_bounds
+
+    rot_tif = tmp_path / "rot.tif"
+    arr = np.zeros((16, 16), dtype=np.float32)
+    xform = (0.0001, 0.00002, 0.0, 10.0, -0.00002, -0.0001, 0.0, 0.0016, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    geokeys = (1, 1, 0, 1, 2048, 0, 1, 4326)
+    tifffile.imwrite(
+        str(rot_tif),
+        arr,
+        extratags=[
+            (34264, "d", 16, xform, True),
+            (34735, "H", len(geokeys), geokeys, True),
+        ],
+    )
+    assert compute_geodesic_pixel_area_m2(rot_tif)["method"] == "rotated_or_sheared_grid_unsupported"
+    assert extract_geotiff_bounds(rot_tif)["error"] == "rotated_or_sheared_grid_unsupported"
+    assert extract_geotiff_bounds(bad_crs_tif)["error"] == "unsupported_or_unknown_crs"
+
+    no_georef_tif = tmp_path / "no_georef.tif"
+    tifffile.imwrite(str(no_georef_tif), arr, extratags=[(34735, "H", len(geokeys), geokeys, True)])
+    assert compute_geodesic_pixel_area_m2(no_georef_tif)["method"] == "unverified_no_georef"
+    assert extract_geotiff_bounds(no_georef_tif)["error"] == "missing_georef_tags"
