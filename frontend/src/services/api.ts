@@ -26,6 +26,7 @@ export interface MediaItem {
   file_size: number;
   width: number;
   height: number;
+  metadata?: Record<string, unknown>;
   preview_url: string;
   created_at: string;
 }
@@ -36,7 +37,15 @@ export interface CVAnalysis {
   media_id: string;
   status: string;
   prediction: {
-    model?: { name: string; version: string; weights_digest: string; weights_loaded: boolean };
+    model?: {
+      name: string;
+      version: string;
+      weights_digest: string;
+      weights_loaded: boolean;
+      maturity_state?: string;
+      dataset_provenance?: string;
+    };
+    runtime?: { device: string; duration_ms: number };
     predictions?: {
       classes: Array<{
         label: string;
@@ -85,6 +94,11 @@ export interface AssessmentItem {
       conflicts: string[];
       missing_information: string[];
     };
+    impact_assessment?: {
+      flood_extent_observations: Array<{ analysis_id: string; flood_pixel_fraction: number; maturity_state: string }>;
+      intersecting_layers: Array<{ layer_id: string; name: string; crs: string }>;
+      non_inferred_metrics_notice: string;
+    };
     retrieved_guidance?: Array<{
       source_id: string;
       chunk_id: string;
@@ -94,12 +108,14 @@ export interface AssessmentItem {
       section: string;
       text: string;
       score: number;
+      retrieval_method?: string;
     }>;
     geospatial_summary?: {
       status: string;
       reason?: string;
       crs?: string;
-      distances_km?: Array<{ resource_name: string; straight_line_km: number; note: string }>;
+      distances_km?: Array<{ resource_name: string; straight_line_km: number; status?: string; note: string }>;
+      intersecting_layers?: Array<{ layer_id: string; name: string; crs: string }>;
       limitations?: string[];
     };
     response_plan?: {
@@ -116,6 +132,7 @@ export interface AssessmentItem {
     runtime_info?: {
       ollama_used: boolean;
       model_provider: string;
+      configured_model?: string;
       offline_mode: boolean;
     };
   };
@@ -143,6 +160,36 @@ export interface IncidentDetail extends Incident {
   audit_events: Array<{ id: string; action: string; entity_type: string; created_at: string }>;
 }
 
+export interface SystemStatus {
+  backend: string;
+  database: string;
+  offline_mode: boolean;
+  hardware: {
+    platform: string;
+    machine: string;
+    python: string;
+    cpu_count: number;
+    mps_available: boolean;
+    disk_free_gb: number;
+  };
+  ollama: {
+    reachable: boolean;
+    base_url: string;
+    configured_chat_model: string;
+    configured_embed_model: string;
+    installed_models: Array<{ name: string; size: number }>;
+  };
+  cv_model: {
+    name: string;
+    version: string;
+    weights_loaded: boolean;
+    maturity_state: string;
+    weights_digest: string;
+    checkpoint_path: string;
+  };
+  counts: Record<string, number>;
+}
+
 const API_BASE = "/api/v1";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -157,6 +204,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; offline_mode: boolean; model_provider: string }>("/health"),
+  systemStatus: () => request<SystemStatus>("/system/status"),
+  systemAudit: () => request<{ items: Array<{ id: string; action: string; entity_type: string; entity_id: string; incident_id: string | null; created_at: string }> }>("/system/audit"),
   listIncidents: () => request<{ items: Incident[]; total: number }>("/incidents"),
   getIncident: (id: string) => request<IncidentDetail>(`/incidents/${id}`),
   createIncident: (payload: {
@@ -238,5 +287,83 @@ export const api = {
         is_active: boolean;
       }>;
     }>("/guidance/sources"),
+  listDatasets: () =>
+    request<{
+      items: Array<{
+        id: string;
+        name: string;
+        version: string;
+        source_url: string;
+        licence: string;
+        modality: string;
+        classes: string[];
+        status: string;
+        notes: string;
+      }>;
+    }>("/datasets"),
+  mlOverview: () =>
+    request<{
+      active_model: { name: string; version: string; weights_loaded: boolean; maturity_state: string; weights_digest: string; device: string };
+      models: Array<{ id: string; name: string; version: string; weights_digest: string; maturity_state: string; dataset_version: string; created_at: string }>;
+      training_runs: Array<{ id: string; model_name: string; status: string; metrics: Record<string, unknown>; created_at: string }>;
+      experiments: Array<{ id: string; title: string; hypothesis: string; status: string; notes: string; created_at: string }>;
+    }>("/ml/overview"),
+  createExperiment: (payload: { title: string; hypothesis: string; notes: string }) =>
+    request("/ml/experiments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  listGeospatialLayers: () =>
+    request<{
+      items: Array<{
+        id: string;
+        incident_id: string | null;
+        name: string;
+        layer_type: string;
+        crs: string;
+        source_name: string;
+        bbox: number[];
+        metadata: Record<string, unknown>;
+        created_at: string;
+      }>;
+    }>("/geospatial/layers"),
+  uploadGeospatialLayer: async (name: string, file: File, incidentId?: string) => {
+    const form = new FormData();
+    form.append("name", name);
+    if (incidentId) form.append("incident_id", incidentId);
+    form.append("file", file);
+    return request("/geospatial/layers", { method: "POST", body: form });
+  },
+  listResources: () =>
+    request<{
+      items: Array<{
+        id: string;
+        name: string;
+        resource_type: string;
+        quantity_total: number;
+        quantity_available: number;
+        location_label: string;
+        latitude: number | null;
+        longitude: number | null;
+        verified_at: string;
+        verified_by: string;
+        status: string;
+      }>;
+    }>("/resources"),
+  createResource: (payload: {
+    name: string;
+    resource_type: string;
+    quantity_total: number;
+    quantity_available: number;
+    location_label: string;
+    latitude: number | null;
+    longitude: number | null;
+    status: "verified" | "unverified" | "depleted";
+  }) =>
+    request("/resources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
 };
-

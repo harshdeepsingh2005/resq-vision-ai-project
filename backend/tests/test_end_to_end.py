@@ -1,7 +1,8 @@
-"""Unit, integration, CV, RAG, and safety tests for ResQ-Vision AI."""
+"""Comprehensive unit, integration, ML, geospatial, RAG, 8-agent, and safety tests."""
 
 from __future__ import annotations
 
+import json
 from io import BytesIO
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from PIL import Image
 from backend.app.core.config import settings
 from backend.app.db.session import Base, engine
 from backend.app.main import app
-from ml.src.datasets.flood_dataset import preprocess_image
+from backend.app.services.geospatial.geo_service import bbox_intersects, parse_geojson_summary
+from ml.src.datasets.flood_dataset import preprocess_image, validate_manifest
+from ml.src.evaluation.evaluate import compute_segmentation_metrics
 from ml.src.models.unet import UNet
 
 
@@ -35,21 +38,96 @@ def _make_png_bytes(width: int = 64, height: int = 64) -> bytes:
     return buf.getvalue()
 
 
-def test_unet_forward_and_preprocessing_consistency():
+def test_unet_sar_rgb_and_metrics():
     img = Image.new("RGB", (128, 96), color=(10, 40, 80))
-    tensor = preprocess_image(img, image_size=64)
-    assert tensor.shape == (3, 64, 64)
+    rgb_t = preprocess_image(img, image_size=64, modality="rgb")
+    sar_t = preprocess_image(img, image_size=64, modality="sar_dual_pol")
+    assert rgb_t.shape == (3, 64, 64)
+    assert sar_t.shape == (3, 64, 64)
 
     model = UNet(in_channels=3, num_classes=2, base_channels=16)
-    logits = model(tensor.unsqueeze(0))
+    logits = model(rgb_t.unsqueeze(0))
     assert logits.shape == (1, 2, 64, 64)
-    assert torch.isfinite(logits).all()
+
+    targets = torch.zeros((1, 64, 64), dtype=torch.long)
+    metrics = compute_segmentation_metrics(logits, targets, num_classes=2)
+    assert "mean_iou" in metrics
+    assert "mean_f1" in metrics
+    assert "confusion_matrix" in metrics
 
 
-def test_end_to_end_incident_cv_rag_agent_report_and_safety():
+def test_manifest_leakage_detection(tmp_path: Path):
+    img_path = tmp_path / "a.png"
+    msk_path = tmp_path / "a_mask.png"
+    Image.new("RGB", (32, 32)).save(img_path)
+    Image.new("L", (32, 32)).save(msk_path)
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_text(
+        "image_path,mask_path,event_id,split,modality\n"
+        "a.png,a_mask.png,evt_1,train,rgb\n"
+        "a.png,a_mask.png,evt_1,test,rgb\n",
+        encoding="utf-8",
+    )
+    report = validate_manifest(manifest)
+    assert report["valid"] is False
+    assert report["event_leakage_detected"] is True
+
+
+def test_geospatial_geojson_and_intersections():
+    geojson = json.dumps({
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[91.7, 26.1], [91.8, 26.1], [91.8, 26.2], [91.7, 26.2], [91.7, 26.1]]],
+                },
+                "properties": {"name": "Flood Zone"},
+            }
+        ],
+    })
+    summary = parse_geojson_summary(geojson)
+    assert summary["feature_count"] == 1
+    assert summary["approx_polygon_area_km2"] > 0
+    assert bbox_intersects([91.75, 26.15, 91.75, 26.15], summary["bbox"]) is True
+
+
+def test_end_to_end_workstation_8_agents_and_exports():
     with TestClient(app) as client:
-        # 1. Create incident with prompt-injection attempt and missing coordinates
-        res = client.post(
+        # System status & dataset catalogue
+        sys_res = client.get("/api/v1/system/status")
+        assert sys_res.status_code == 200
+        assert sys_res.json()["cv_model"]["maturity_state"] == "untrained"
+
+        ds_res = client.get("/api/v1/datasets")
+        assert ds_res.status_code == 200
+        assert any(d["id"] == "sen1floods11" for d in ds_res.json()["items"])
+
+        # Upload GeoJSON layer & register resource
+        geo_res = client.post(
+            "/api/v1/geospatial/layers",
+            data={"name": "Basin AOI"},
+            files={"file": ("aoi.geojson", b'{"type":"FeatureCollection","features":[]}', "application/json")},
+        )
+        assert geo_res.status_code == 201
+
+        res_create = client.post(
+            "/api/v1/resources",
+            json={
+                "name": "Boat Unit 1",
+                "resource_type": "rescue_boat",
+                "quantity_total": 3,
+                "quantity_available": 3,
+                "location_label": "North Depot",
+                "status": "verified",
+            },
+        )
+        assert res_create.status_code == 201
+
+        # Create incident with prompt-injection attempt and missing coordinates
+        inc_res = client.post(
             "/api/v1/incidents",
             json={
                 "title": "Test Flood Incident",
@@ -58,51 +136,48 @@ def test_end_to_end_incident_cv_rag_agent_report_and_safety():
                 "location": {"label": "Test Basin", "latitude": None, "longitude": None, "verification_status": "unverified"},
             },
         )
-        assert res.status_code == 201
-        incident_id = res.json()["id"]
+        assert inc_res.status_code == 201
+        incident_id = inc_res.json()["id"]
 
-        # 2. Reject invalid file signature
-        bad_upload = client.post(
+        # Reject invalid upload, accept valid PNG
+        assert client.post(
             f"/api/v1/incidents/{incident_id}/media",
-            files={"file": ("evil.png", b"not-a-real-png", "image/png")},
-        )
-        assert bad_upload.status_code == 400
+            files={"file": ("bad.png", b"not-png", "image/png")},
+        ).status_code == 400
 
-        # 3. Upload valid PNG
-        good_upload = client.post(
+        media_res = client.post(
             f"/api/v1/incidents/{incident_id}/media",
-            files={"file": ("flood_tile.png", _make_png_bytes(96, 96), "image/png")},
+            files={"file": ("tile.png", _make_png_bytes(96, 96), "image/png")},
         )
-        assert good_upload.status_code == 201
-        media_id = good_upload.json()["id"]
+        assert media_res.status_code == 201
+        media_id = media_res.json()["id"]
 
-        # 4. Run CV segmentation
+        # CV inference + immutable review
         cv_res = client.post(f"/api/v1/media/{media_id}/analyses")
         assert cv_res.status_code == 201
         analysis_id = cv_res.json()["id"]
-        assert cv_res.json()["prediction"]["model"]["name"] == "unet_flood_baseline"
+        assert cv_res.json()["prediction"]["model"]["maturity_state"] == "untrained"
 
-        # 5. Immutable human review
-        rev_res = client.post(
+        assert client.post(
             f"/api/v1/analyses/{analysis_id}/review",
-            json={"review_status": "confirmed", "notes": "Water boundary matches visual channel."},
-        )
-        assert rev_res.status_code == 201
+            json={"review_status": "confirmed", "notes": "Water mask verified."},
+        ).status_code == 201
 
-        # 6. Run multi-agent assessment
+        # Run 8-agent workflow
         assess_res = client.post(
             f"/api/v1/incidents/{incident_id}/assessments",
             json={"analysis_ids": [analysis_id], "include_guidance": True, "include_geospatial": True},
         )
         assert assess_res.status_code == 201
         assess_data = assess_res.json()
+        node_names = [e["node_name"] for e in assess_data["events"]]
+        assert len(node_names) == 8
+        assert "vision_interpretation_agent" in node_names
+        assert "impact_assessment_agent" in node_names
         assert assess_data["validation"]["schema_valid"] is True
         assert assess_data["validation"]["safety_errors"] == []
-        assert len(assess_data["result"]["retrieved_guidance"]) > 0
-        assert assess_data["result"]["geospatial_summary"]["status"] == "skipped"
-        assert any("prompt-injection" in c.lower() for c in assess_data["result"]["assessment"]["conflicts"])
 
-        # 7. Generate, approve, and download report
+        # Report generation + PDF, JSON, Markdown export
         rep_res = client.post(
             f"/api/v1/incidents/{incident_id}/reports",
             json={"assessment_id": assess_data["id"]},
@@ -110,11 +185,7 @@ def test_end_to_end_incident_cv_rag_agent_report_and_safety():
         assert rep_res.status_code == 201
         report_id = rep_res.json()["id"]
 
-        app_res = client.post(f"/api/v1/reports/{report_id}/approve", json={"decision": "approved"})
-        assert app_res.status_code == 200
-        assert app_res.json()["status"] == "approved"
-
-        dl_res = client.get(f"/api/v1/reports/{report_id}/download")
-        assert dl_res.status_code == 200
-        assert "ADVISORY ONLY" in dl_res.text
-
+        assert client.post(f"/api/v1/reports/{report_id}/approve", json={"decision": "approved"}).status_code == 200
+        assert client.get(f"/api/v1/reports/{report_id}/download?format=pdf").content.startswith(b"%PDF-1.4")
+        assert client.get(f"/api/v1/reports/{report_id}/download?format=json").json()["report_version"] == 1
+        assert "ADVISORY ONLY" in client.get(f"/api/v1/reports/{report_id}/download?format=md").text

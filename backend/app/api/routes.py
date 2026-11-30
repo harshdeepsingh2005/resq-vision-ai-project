@@ -1,13 +1,21 @@
-"""FastAPI /api/v1 router implementing incidents, media, CV, assessments, guidance, and reports."""
+"""FastAPI /api/v1 router for all 10 Disaster Intelligence Operations Centre modules."""
 
 from __future__ import annotations
 
+import os
+import platform
+import shutil
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+import httpx
+import torch
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -18,12 +26,17 @@ from backend.app.models.entities import (
     AuditEvent,
     CVAnalysis,
     CVReview,
+    Dataset,
+    Experiment,
+    GeospatialLayer,
+    HumanReviewDecision,
     Incident,
     KnowledgeSource,
     Media,
     ModelVersion,
     Report,
     ResourceInventory,
+    TrainingRun,
     User,
 )
 from backend.app.schemas.contracts import (
@@ -36,8 +49,17 @@ from backend.app.schemas.contracts import (
     ReportCreate,
 )
 from backend.app.services.agents.orchestrator import run_assessment_workflow
+from backend.app.services.geospatial.geo_service import (
+    inspect_geopackage,
+    inspect_tiff_metadata,
+    parse_geojson_summary,
+)
 from backend.app.services.rag.knowledge_service import search_guidance
-from backend.app.services.reports.report_service import generate_markdown_report
+from backend.app.services.reports.report_service import (
+    generate_markdown_report,
+    render_simple_pdf,
+    write_json_report,
+)
 from backend.app.services.storage import MediaValidationError, validate_and_store_image
 from ml.src.inference.predictor import MODEL_NAME, MODEL_VERSION, FloodSegmentationPredictor
 
@@ -54,7 +76,6 @@ def get_predictor() -> FloodSegmentationPredictor:
 
 
 def get_current_user(db: Session = Depends(get_db)) -> User:
-    """Return local prototype analyst user (seeded at startup)."""
     user = db.query(User).filter(User.email == "analyst@resqvision.local").first()
     if user is None:
         user = User(
@@ -90,12 +111,108 @@ def _audit(
     )
 
 
+class ResourceCreatePayload(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    resource_type: str = Field(min_length=2, max_length=64)
+    quantity_total: int = Field(ge=0)
+    quantity_available: int = Field(ge=0)
+    location_label: str = Field(min_length=2, max_length=255)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    status: Literal["verified", "unverified", "depleted"] = "unverified"
+
+
+class ExperimentCreatePayload(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    hypothesis: str = ""
+    notes: str = ""
+
+
 @router.get("/health")
 def health_check() -> dict:
     return {
         "status": "ok",
         "offline_mode": not settings.allow_remote_inference,
         "model_provider": settings.model_provider,
+        "configured_chat_model": settings.ollama_chat_model,
+    }
+
+
+@router.get("/system/status")
+def system_status(db: Session = Depends(get_db)) -> dict:
+    ollama_reachable = False
+    installed_models: list[dict] = []
+    if settings.model_provider == "ollama":
+        try:
+            with httpx.Client(timeout=2.0) as client:
+                resp = client.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
+                if resp.status_code == 200:
+                    ollama_reachable = True
+                    installed_models = [
+                        {"name": m.get("name"), "size": m.get("size", 0)}
+                        for m in resp.json().get("models", [])
+                    ]
+        except Exception:
+            pass
+
+    disk = shutil.disk_usage(Path("."))
+    predictor = get_predictor()
+    return {
+        "backend": "ok",
+        "database": "ok",
+        "offline_mode": not settings.allow_remote_inference,
+        "hardware": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "python": platform.python_version(),
+            "cpu_count": os.cpu_count(),
+            "mps_available": bool(torch.backends.mps.is_available()),
+            "disk_free_gb": round(disk.free / (1024**3), 2),
+        },
+        "ollama": {
+            "reachable": ollama_reachable,
+            "base_url": settings.ollama_base_url,
+            "configured_chat_model": settings.ollama_chat_model,
+            "configured_embed_model": settings.ollama_embed_model,
+            "installed_models": installed_models,
+        },
+        "cv_model": {
+            "name": MODEL_NAME,
+            "version": MODEL_VERSION,
+            "weights_loaded": predictor.weights_loaded,
+            "maturity_state": predictor.maturity_state,
+            "weights_digest": predictor.weights_digest,
+            "checkpoint_path": str(settings.ml_checkpoint_path),
+        },
+        "counts": {
+            "incidents": db.query(Incident).count(),
+            "media": db.query(Media).count(),
+            "cv_analyses": db.query(CVAnalysis).count(),
+            "assessments": db.query(Assessment).count(),
+            "reports": db.query(Report).count(),
+            "knowledge_sources": db.query(KnowledgeSource).count(),
+            "resources": db.query(ResourceInventory).count(),
+            "geospatial_layers": db.query(GeospatialLayer).count(),
+        },
+    }
+
+
+@router.get("/system/audit")
+def list_system_audit(limit: int = Query(default=50, le=200), db: Session = Depends(get_db)) -> dict:
+    rows = db.query(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(limit).all()
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "actor_id": r.actor_id,
+                "incident_id": r.incident_id,
+                "action": r.action,
+                "entity_type": r.entity_type,
+                "entity_id": r.entity_id,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
     }
 
 
@@ -239,6 +356,7 @@ async def upload_media(
     except MediaValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    meta = inspect_tiff_metadata(stored.full_path) if stored.mime_type == "image/tiff" else {}
     media = Media(
         incident_id=incident_id,
         storage_key=stored.storage_key,
@@ -247,6 +365,7 @@ async def upload_media(
         file_size=stored.file_size,
         width=stored.width,
         height=stored.height,
+        metadata_json=meta,
         uploaded_by=user.id,
     )
     db.add(media)
@@ -308,6 +427,8 @@ def run_cv_analysis(
             version=MODEL_VERSION,
             task="semantic_segmentation",
             weights_digest=predictor.weights_digest,
+            maturity_state=predictor.maturity_state,
+            dataset_version=predictor.dataset_provenance,
         )
         db.add(mv)
         db.flush()
@@ -359,6 +480,15 @@ def review_cv_analysis(
         notes=payload.notes,
     )
     db.add(review)
+    db.add(
+        HumanReviewDecision(
+            entity_type="cv_analysis",
+            entity_id=analysis.id,
+            decision=payload.review_status,
+            notes=payload.notes,
+            reviewer_id=user.id,
+        )
+    )
     db.flush()
     _audit(db, user.id, f"cv.review.{payload.review_status}", "cv_review", review.id, analysis.incident_id)
     db.commit()
@@ -410,13 +540,19 @@ def review_assessment(
 
     assessment.human_review_status = payload.decision
     assessment.review_notes = payload.notes
-    if payload.decision in {"approved", "edited"}:
-        assessment.status = "completed"
-    else:
-        assessment.status = "rejected"
+    assessment.status = "completed" if payload.decision in {"approved", "edited"} else "rejected"
     if payload.edited_result is not None:
         assessment.result_json = payload.edited_result
 
+    db.add(
+        HumanReviewDecision(
+            entity_type="assessment",
+            entity_id=assessment.id,
+            decision=payload.decision,
+            notes=payload.notes,
+            reviewer_id=user.id,
+        )
+    )
     _audit(db, user.id, f"assessment.review.{payload.decision}", "assessment", assessment.id, assessment.incident_id)
     db.commit()
     db.refresh(assessment)
@@ -470,6 +606,218 @@ def list_guidance_sources(db: Session = Depends(get_db)) -> dict:
     }
 
 
+@router.get("/datasets")
+def list_datasets(db: Session = Depends(get_db)) -> dict:
+    items = db.query(Dataset).all()
+    return {
+        "items": [
+            {
+                "id": d.id,
+                "name": d.name,
+                "version": d.version,
+                "source_url": d.source_url,
+                "licence": d.licence,
+                "modality": d.modality,
+                "classes": d.classes_json,
+                "status": d.status,
+                "notes": d.notes,
+            }
+            for d in items
+        ]
+    }
+
+
+@router.get("/ml/overview")
+def ml_overview(db: Session = Depends(get_db)) -> dict:
+    predictor = get_predictor()
+    models = db.query(ModelVersion).order_by(ModelVersion.created_at.desc()).all()
+    runs = db.query(TrainingRun).order_by(TrainingRun.created_at.desc()).all()
+    experiments = db.query(Experiment).order_by(Experiment.created_at.desc()).all()
+    return {
+        "active_model": {
+            "name": MODEL_NAME,
+            "version": MODEL_VERSION,
+            "weights_loaded": predictor.weights_loaded,
+            "maturity_state": predictor.maturity_state,
+            "weights_digest": predictor.weights_digest,
+            "device": str(predictor.device),
+        },
+        "models": [
+            {
+                "id": m.id,
+                "name": m.name,
+                "version": m.version,
+                "task": m.task,
+                "weights_digest": m.weights_digest,
+                "maturity_state": m.maturity_state,
+                "dataset_version": m.dataset_version,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in models
+        ],
+        "training_runs": [
+            {
+                "id": r.id,
+                "model_name": r.model_name,
+                "status": r.status,
+                "metrics": r.metrics_json,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in runs
+        ],
+        "experiments": [
+            {
+                "id": e.id,
+                "title": e.title,
+                "hypothesis": e.hypothesis,
+                "status": e.status,
+                "notes": e.notes,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in experiments
+        ],
+    }
+
+
+@router.post("/ml/experiments", status_code=201)
+def create_experiment(
+    payload: ExperimentCreatePayload,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    exp = Experiment(title=payload.title, hypothesis=payload.hypothesis, notes=payload.notes)
+    db.add(exp)
+    db.flush()
+    _audit(db, user.id, "experiment.create", "experiment", exp.id)
+    db.commit()
+    return {"id": exp.id, "title": exp.title, "hypothesis": exp.hypothesis, "status": exp.status}
+
+
+@router.get("/geospatial/layers")
+def list_geospatial_layers(db: Session = Depends(get_db)) -> dict:
+    layers = db.query(GeospatialLayer).order_by(GeospatialLayer.created_at.desc()).all()
+    return {
+        "items": [
+            {
+                "id": l.id,
+                "incident_id": l.incident_id,
+                "name": l.name,
+                "layer_type": l.layer_type,
+                "crs": l.crs,
+                "source_name": l.source_name,
+                "bbox": l.bbox_json,
+                "metadata": l.metadata_json,
+                "created_at": l.created_at.isoformat(),
+            }
+            for l in layers
+        ]
+    }
+
+
+@router.post("/geospatial/layers", status_code=201)
+async def upload_geospatial_layer(
+    name: str = Form(...),
+    incident_id: str | None = Form(default=None),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    settings.ensure_runtime_dirs()
+    raw = await file.read()
+    fname = (file.filename or "layer.geojson").lower()
+    storage_key = f"geo_{uuid.uuid4().hex[:10]}_{Path(fname).name}"
+    dest = settings.upload_dir / storage_key
+    dest.write_bytes(raw)
+
+    if fname.endswith((".geojson", ".json")):
+        layer_type = "geojson"
+        meta = parse_geojson_summary(raw.decode("utf-8"))
+        bbox = meta.get("bbox", [])
+        crs = meta.get("crs", "EPSG:4326")
+    elif fname.endswith(".gpkg"):
+        layer_type = "geopackage"
+        meta = inspect_geopackage(dest)
+        first = meta["layers"][0] if meta.get("layers") else {}
+        bbox = first.get("bbox", [])
+        crs = f"EPSG:{first.get('srs_id', 4326)}"
+    else:
+        layer_type = "geotiff"
+        meta = inspect_tiff_metadata(dest)
+        bbox = []
+        crs = "Image Pixel Space"
+
+    layer = GeospatialLayer(
+        incident_id=incident_id or None,
+        name=name,
+        layer_type=layer_type,
+        crs=crs,
+        source_name=file.filename or "local_upload",
+        storage_key=storage_key,
+        bbox_json=bbox,
+        metadata_json=meta,
+    )
+    db.add(layer)
+    db.flush()
+    _audit(db, user.id, "geospatial.upload", "geospatial_layer", layer.id, incident_id)
+    db.commit()
+    return {
+        "id": layer.id,
+        "name": layer.name,
+        "layer_type": layer.layer_type,
+        "crs": layer.crs,
+        "bbox": layer.bbox_json,
+        "metadata": layer.metadata_json,
+    }
+
+
+@router.get("/resources")
+def list_resources(db: Session = Depends(get_db)) -> dict:
+    items = db.query(ResourceInventory).order_by(ResourceInventory.verified_at.desc()).all()
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "name": r.name,
+                "resource_type": r.resource_type,
+                "quantity_total": r.quantity_total,
+                "quantity_available": r.quantity_available,
+                "location_label": r.location_label,
+                "latitude": r.latitude,
+                "longitude": r.longitude,
+                "verified_at": r.verified_at.isoformat(),
+                "verified_by": r.verified_by,
+                "status": r.status,
+            }
+            for r in items
+        ]
+    }
+
+
+@router.post("/resources", status_code=201)
+def create_resource(
+    payload: ResourceCreatePayload,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    res = ResourceInventory(
+        name=payload.name,
+        resource_type=payload.resource_type,
+        quantity_total=payload.quantity_total,
+        quantity_available=payload.quantity_available,
+        location_label=payload.location_label,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        verified_by=user.display_name,
+        status=payload.status,
+    )
+    db.add(res)
+    db.flush()
+    _audit(db, user.id, "resource.create", "resource_inventory", res.id)
+    db.commit()
+    db.refresh(res)
+    return {"id": res.id, "name": res.name, "status": res.status, "verified_at": res.verified_at.isoformat()}
+
+
 @router.post("/incidents/{incident_id}/reports", status_code=201)
 def create_report(
     incident_id: str,
@@ -515,6 +863,14 @@ def approve_report(
     if payload.decision == "approved":
         report.approved_by = user.id
         report.approved_at = datetime.now(timezone.utc)
+    db.add(
+        HumanReviewDecision(
+            entity_type="report",
+            entity_id=report.id,
+            decision=payload.decision,
+            reviewer_id=user.id,
+        )
+    )
     _audit(db, user.id, f"report.{payload.decision}", "report", report.id, report.incident_id)
     db.commit()
     db.refresh(report)
@@ -522,36 +878,35 @@ def approve_report(
 
 
 @router.get("/reports/{report_id}/download")
-def download_report(report_id: str, db: Session = Depends(get_db)):
+def download_report(
+    report_id: str,
+    format: Literal["md", "pdf", "json"] = Query(default="md"),
+    db: Session = Depends(get_db),
+):
     report = db.get(Report, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found.")
     path = settings.report_dir / report.storage_key
     if not path.exists():
         raise HTTPException(status_code=404, detail="Report file missing.")
+
+    incident = db.get(Incident, report.incident_id)
+    assessment = db.get(Assessment, report.assessment_id) if report.assessment_id else None
+
+    if format == "json" and incident is not None:
+        return Response(
+            content=write_json_report(incident, assessment, report.version),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="report_v{report.version}.json"'},
+        )
+    if format == "pdf":
+        pdf_bytes = render_simple_pdf(path.read_text(encoding="utf-8"))
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="report_v{report.version}.pdf"'},
+        )
     return FileResponse(path, media_type="text/markdown", filename=report.storage_key)
-
-
-@router.get("/resources")
-def list_resources(db: Session = Depends(get_db)) -> dict:
-    items = db.query(ResourceInventory).all()
-    return {
-        "items": [
-            {
-                "id": r.id,
-                "name": r.name,
-                "resource_type": r.resource_type,
-                "quantity_total": r.quantity_total,
-                "quantity_available": r.quantity_available,
-                "location_label": r.location_label,
-                "latitude": r.latitude,
-                "longitude": r.longitude,
-                "verified_at": r.verified_at.isoformat(),
-                "status": r.status,
-            }
-            for r in items
-        ]
-    }
 
 
 def _serialize_incident(i: Incident) -> dict:
@@ -583,6 +938,7 @@ def _serialize_media(m: Media) -> dict:
         "file_size": m.file_size,
         "width": m.width,
         "height": m.height,
+        "metadata": m.metadata_json,
         "preview_url": f"/api/v1/media/{m.id}/preview",
         "created_at": m.created_at.isoformat(),
     }
@@ -656,4 +1012,3 @@ def _serialize_report(r: Report) -> dict:
         "approved_at": r.approved_at.isoformat() if r.approved_at else None,
         "created_at": r.created_at.isoformat(),
     }
-

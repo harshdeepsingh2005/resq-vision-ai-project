@@ -1,4 +1,4 @@
-"""Local knowledge ingestion, chunking, and source-cited retrieval."""
+"""Local knowledge ingestion (Markdown + PDF), Ollama vector embeddings, and TF-IDF hybrid retrieval."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -21,8 +22,48 @@ def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
+def _cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if (na > 0 and nb > 0) else 0.0
+
+
+def try_ollama_embedding(text: str) -> list[float] | None:
+    """Request local embedding from Ollama if running and embedding model is available."""
+    if settings.model_provider != "ollama" or settings.allow_remote_inference:
+        return None
+    try:
+        with httpx.Client(timeout=3.0) as client:
+            resp = client.post(
+                f"{settings.ollama_base_url.rstrip('/')}/api/embeddings",
+                json={"model": settings.ollama_embed_model, "prompt": text[:2000]},
+            )
+            if resp.status_code == 200:
+                emb = resp.json().get("embedding")
+                if isinstance(emb, list) and emb:
+                    return [float(v) for v in emb]
+    except Exception:
+        return None
+    return None
+
+
+def _extract_pdf_text(pdf_path: Path) -> str:
+    """Extract text from PDF using pypdf if installed, or basic literal string scan."""
+    try:
+        import pypdf  # type: ignore
+
+        reader = pypdf.PdfReader(str(pdf_path))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception:
+        raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
+        matches = re.findall(r"\(([^()]{4,200})\)\s*Tj", raw)
+        return "\n".join(matches)
+
+
 def _chunk_markdown_by_section(markdown: str) -> list[tuple[str, str]]:
-    """Split markdown into (section_heading, content) pairs."""
     chunks: list[tuple[str, str]] = []
     current_heading = "Overview"
     buffer: list[str] = []
@@ -48,7 +89,7 @@ def _chunk_markdown_by_section(markdown: str) -> list[tuple[str, str]]:
 
 
 def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int:
-    """Ingest approved sources from knowledge/source_register.csv into local DB."""
+    """Ingest approved Markdown/PDF sources from knowledge/source_register.csv into local DB."""
     base = knowledge_dir or settings.knowledge_dir
     register_path = base / "source_register.csv"
     if not register_path.exists():
@@ -80,7 +121,12 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
 
             doc_path = base / row["filename"].strip()
             if doc_path.exists() and db.query(KnowledgeChunk).filter_by(source_id=source_id).count() == 0:
-                sections = _chunk_markdown_by_section(doc_path.read_text(encoding="utf-8"))
+                if doc_path.suffix.lower() == ".pdf":
+                    text = _extract_pdf_text(doc_path)
+                    sections = [("PDF Extract", text[i : i + 800]) for i in range(0, len(text), 800) if text[i : i + 800].strip()]
+                else:
+                    sections = _chunk_markdown_by_section(doc_path.read_text(encoding="utf-8"))
+
                 for idx, (section, content) in enumerate(sections):
                     chunk = KnowledgeChunk(
                         id=f"{source_id}::chunk-{idx}",
@@ -88,6 +134,7 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
                         chunk_index=idx,
                         section=section,
                         content=content,
+                        embedding_json=[],
                         metadata_json={"hazard_type": source.hazard_type, "region": source.region},
                     )
                     db.add(chunk)
@@ -103,7 +150,7 @@ def search_guidance(
     hazard_type: str | None = None,
     top_k: int = 4,
 ) -> list[dict[str, Any]]:
-    """Retrieve active guidance passages using local TF-IDF cosine similarity."""
+    """Retrieve active guidance passages using local Ollama vector similarity + TF-IDF fallback."""
     q_tokens = _tokenize(query)
     if not q_tokens:
         return []
@@ -120,6 +167,7 @@ def search_guidance(
     if not rows:
         return []
 
+    q_emb = try_ollama_embedding(query)
     doc_tokens = [_tokenize(f"{chunk.section} {chunk.content}") for chunk, _ in rows]
     num_docs = len(doc_tokens)
     df: Counter[str] = Counter()
@@ -127,7 +175,7 @@ def search_guidance(
         df.update(set(tokens))
 
     q_tf = Counter(q_tokens)
-    scored: list[tuple[float, KnowledgeChunk, KnowledgeSource]] = []
+    scored: list[tuple[float, str, KnowledgeChunk, KnowledgeSource]] = []
 
     for (chunk, source), tokens in zip(rows, doc_tokens):
         if not tokens:
@@ -148,9 +196,17 @@ def search_guidance(
             dw = d_count * idf
             d_norm += dw * dw
 
-        score = dot / (math.sqrt(q_norm) * math.sqrt(d_norm)) if (q_norm > 0 and d_norm > 0) else 0.0
-        if score > 0.0:
-            scored.append((score, chunk, source))
+        tfidf_score = dot / (math.sqrt(q_norm) * math.sqrt(d_norm)) if (q_norm > 0 and d_norm > 0) else 0.0
+        method = "tfidf"
+        final_score = tfidf_score
+
+        if q_emb is not None and chunk.embedding_json:
+            vec_score = _cosine(q_emb, chunk.embedding_json)
+            final_score = 0.65 * vec_score + 0.35 * tfidf_score
+            method = "hybrid_ollama_tfidf"
+
+        if final_score > 0.0:
+            scored.append((final_score, method, chunk, source))
 
     scored.sort(key=lambda item: item[0], reverse=True)
     return [
@@ -164,7 +220,7 @@ def search_guidance(
             "section": chunk.section,
             "text": chunk.content,
             "score": round(score, 4),
+            "retrieval_method": method,
         }
-        for score, chunk, source in scored[:top_k]
+        for score, method, chunk, source in scored[:top_k]
     ]
-
