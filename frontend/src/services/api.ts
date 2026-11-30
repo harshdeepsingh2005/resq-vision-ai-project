@@ -160,6 +160,28 @@ export interface IncidentDetail extends Incident {
   audit_events: Array<{ id: string; action: string; entity_type: string; created_at: string }>;
 }
 
+export interface SatelliteScene {
+  id: string;
+  dataset_id: string;
+  provider: string;
+  platform: string;
+  sensor: string;
+  product_type: string;
+  acquisition_at: string;
+  bbox: number[];
+  footprint: Record<string, unknown>;
+  crs: string;
+  resolution_m: number;
+  bands: string[];
+  cloud_cover: number | null;
+  processing_level: string;
+  licence: string;
+  checksum: string;
+  status: string;
+  qc_status: string;
+  metadata: Record<string, unknown>;
+}
+
 export interface SystemStatus {
   backend: string;
   database: string;
@@ -362,6 +384,41 @@ export const api = {
     status: "verified" | "unverified" | "depleted";
   }) =>
     request("/resources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  listSatelliteScenes: (location?: string) =>
+    request<{ items: SatelliteScene[]; total: number }>(
+      `/satellite/scenes${location ? `?location=${encodeURIComponent(location)}` : ""}`
+    ),
+  getSatelliteScene: (sceneId: string) =>
+    request<
+      SatelliteScene & {
+        products: Array<{ id: string; product_type: string; preset_name: string; image_url: string; bbox: number[]; crs: string; area_km2: number | null; created_at: string }>;
+        jobs: Array<{ id: string; algorithm: string; status: string; started_at: string; qc: Record<string, unknown> }>;
+      }
+    >(`/satellite/scenes/${encodeURIComponent(sceneId)}`),
+  renderSatelliteScene: (sceneId: string, preset: string, contrast = 1.0, brightness = 0.0) =>
+    request<{
+      product: { id: string; scene_id: string; product_type: string; preset_name: string; image_url: string; bbox: number[]; crs: string; area_km2: number | null };
+      job: { id: string; algorithm: string; status: string };
+    }>(`/satellite/scenes/${encodeURIComponent(sceneId)}/render?preset=${encodeURIComponent(preset)}&contrast=${contrast}&brightness=${brightness}`, {
+      method: "POST",
+    }),
+  segmentSatelliteScene: (sceneId: string) =>
+    request<{
+      product_id: string;
+      image_url: string;
+      bbox: number[];
+      crs: string;
+      estimated_flood_area_km2: number;
+      prediction: CVAnalysis["prediction"];
+    }>(`/satellite/scenes/${encodeURIComponent(sceneId)}/segment`, {
+      method: "POST",
+    }),
+  exportMapGeoJSON: (payload: Record<string, unknown>) =>
+    request<{ id: string; download_url: string }>("/map/export", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

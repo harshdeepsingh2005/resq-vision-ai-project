@@ -32,10 +32,14 @@ from backend.app.models.entities import (
     HumanReviewDecision,
     Incident,
     KnowledgeSource,
+    MapExport,
     Media,
     ModelVersion,
+    RasterProcessingJob,
+    RasterProduct,
     Report,
     ResourceInventory,
+    SatelliteScene,
     TrainingRun,
     User,
 )
@@ -60,6 +64,7 @@ from backend.app.services.reports.report_service import (
     render_simple_pdf,
     write_json_report,
 )
+from backend.app.services.satellite.satellite_service import render_s1_raster_product
 from backend.app.services.storage import MediaValidationError, validate_and_store_image
 from ml.src.inference.predictor import MODEL_NAME, MODEL_VERSION, FloodSegmentationPredictor
 
@@ -768,6 +773,231 @@ async def upload_geospatial_layer(
         "bbox": layer.bbox_json,
         "metadata": layer.metadata_json,
     }
+
+
+@router.get("/satellite/scenes")
+def list_satellite_scenes(
+    sensor: str | None = Query(default=None),
+    location: str | None = Query(default=None),
+    limit: int = Query(default=40, le=200),
+    db: Session = Depends(get_db),
+) -> dict:
+    q = db.query(SatelliteScene)
+    if sensor:
+        q = q.filter(SatelliteScene.sensor == sensor)
+    if location:
+        q = q.filter(SatelliteScene.id.ilike(f"%{location}%"))
+    items = q.order_by(SatelliteScene.acquisition_at.desc(), SatelliteScene.id.asc()).limit(limit).all()
+    return {
+        "items": [
+            {
+                "id": s.id,
+                "dataset_id": s.dataset_id,
+                "provider": s.provider,
+                "platform": s.platform,
+                "sensor": s.sensor,
+                "product_type": s.product_type,
+                "acquisition_at": s.acquisition_at,
+                "bbox": s.bbox_json,
+                "footprint": s.footprint_json,
+                "crs": s.crs,
+                "resolution_m": s.resolution_m,
+                "bands": s.bands_json,
+                "cloud_cover": s.cloud_cover,
+                "processing_level": s.processing_level,
+                "licence": s.licence,
+                "checksum": s.checksum,
+                "status": s.status,
+                "qc_status": s.qc_status,
+                "metadata": s.metadata_json,
+            }
+            for s in items
+        ],
+        "total": len(items),
+    }
+
+
+@router.get("/satellite/scenes/{scene_id}")
+def get_satellite_scene(scene_id: str, db: Session = Depends(get_db)) -> dict:
+    s = db.get(SatelliteScene, scene_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="Satellite scene not found.")
+    products = db.query(RasterProduct).filter_by(scene_id=scene_id).order_by(RasterProduct.created_at.desc()).all()
+    jobs = db.query(RasterProcessingJob).filter_by(scene_id=scene_id).order_by(RasterProcessingJob.started_at.desc()).all()
+    return {
+        "id": s.id,
+        "dataset_id": s.dataset_id,
+        "provider": s.provider,
+        "platform": s.platform,
+        "sensor": s.sensor,
+        "product_type": s.product_type,
+        "acquisition_at": s.acquisition_at,
+        "bbox": s.bbox_json,
+        "footprint": s.footprint_json,
+        "crs": s.crs,
+        "resolution_m": s.resolution_m,
+        "bands": s.bands_json,
+        "processing_level": s.processing_level,
+        "licence": s.licence,
+        "checksum": s.checksum,
+        "status": s.status,
+        "qc_status": s.qc_status,
+        "metadata": s.metadata_json,
+        "products": [
+            {
+                "id": p.id,
+                "product_type": p.product_type,
+                "preset_name": p.preset_name,
+                "image_url": f"/api/v1/satellite/products/{p.id}/image",
+                "bbox": p.bbox_json,
+                "crs": p.crs,
+                "area_km2": p.area_km2,
+                "created_at": p.created_at.isoformat(),
+            }
+            for p in products
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "algorithm": j.algorithm,
+                "status": j.status,
+                "started_at": j.started_at.isoformat(),
+                "qc": j.qc_json,
+            }
+            for j in jobs
+        ],
+    }
+
+
+@router.post("/satellite/scenes/{scene_id}/render", status_code=201)
+def render_satellite_scene(
+    scene_id: str,
+    preset: str = Query(default="s1_vv"),
+    contrast: float = Query(default=1.0, ge=0.2, le=3.0),
+    brightness: float = Query(default=0.0, ge=-0.5, le=0.5),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    scene = db.get(SatelliteScene, scene_id)
+    if not scene:
+        raise HTTPException(status_code=404, detail="Satellite scene not found.")
+    try:
+        product, job = render_s1_raster_product(db, scene, preset=preset, contrast=contrast, brightness=brightness)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit(db, user.id, f"satellite.render.{preset}", "raster_product", product.id)
+    db.commit()
+    return {
+        "product": {
+            "id": product.id,
+            "scene_id": product.scene_id,
+            "product_type": product.product_type,
+            "preset_name": product.preset_name,
+            "image_url": f"/api/v1/satellite/products/{product.id}/image",
+            "bbox": product.bbox_json,
+            "crs": product.crs,
+            "area_km2": product.area_km2,
+        },
+        "job": {"id": job.id, "algorithm": job.algorithm, "status": job.status, "qc": job.qc_json},
+    }
+
+
+@router.post("/satellite/scenes/{scene_id}/segment", status_code=201)
+def segment_satellite_scene(
+    scene_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    scene = db.get(SatelliteScene, scene_id)
+    if not scene:
+        raise HTTPException(status_code=404, detail="Satellite scene not found.")
+    tif_path = Path(scene.file_path)
+    if not tif_path.exists():
+        raise HTTPException(status_code=404, detail="Scene GeoTIFF missing on disk.")
+
+    predictor = get_predictor()
+    out_key = f"sat_unet_{scene.id}_{uuid.uuid4().hex[:6]}.png"
+    out_path = settings.overlay_dir / out_key
+    prediction = predictor.predict(
+        image_path=tif_path,
+        overlay_path=out_path,
+        analysis_id=out_key,
+        incident_id="satellite_catalogue",
+        media_id=scene.id,
+    )
+    flood_cls = next((c for c in prediction["predictions"]["classes"] if c["label"] == "flood_water"), {})
+    frac = float(flood_cls.get("pixel_fraction", 0.0))
+    w = int(scene.metadata_json.get("width", 512))
+    h = int(scene.metadata_json.get("height", 512))
+    total_area_km2 = (w * h * (scene.resolution_m ** 2)) / 1_000_000.0
+    est_area_km2 = round(frac * total_area_km2, 4)
+
+    product = RasterProduct(
+        scene_id=scene.id,
+        product_type="unet_flood_segmentation",
+        preset_name="unet_sar_mask",
+        storage_key=out_key,
+        bbox_json=scene.bbox_json,
+        crs=scene.crs,
+        area_km2=est_area_km2,
+        metadata_json={"prediction": prediction},
+    )
+    db.add(product)
+    db.flush()
+    _audit(db, user.id, "satellite.segment.unet", "raster_product", product.id)
+    db.commit()
+    return {
+        "product_id": product.id,
+        "image_url": f"/api/v1/satellite/products/{product.id}/image",
+        "bbox": product.bbox_json,
+        "crs": product.crs,
+        "estimated_flood_area_km2": est_area_km2,
+        "prediction": prediction,
+    }
+
+
+@router.get("/satellite/products/{product_id}/image")
+def get_satellite_product_image(product_id: str, db: Session = Depends(get_db)):
+    prod = db.get(RasterProduct, product_id)
+    if not prod:
+        raise HTTPException(status_code=404, detail="Raster product not found.")
+    path = settings.overlay_dir / prod.storage_key
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Product image missing on disk.")
+    return FileResponse(path, media_type="image/png")
+
+
+@router.post("/map/export", status_code=201)
+def export_map_geojson(
+    payload: dict,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    settings.ensure_runtime_dirs()
+    key = f"map_export_{uuid.uuid4().hex[:8]}.geojson"
+    dest = settings.report_dir / key
+    import json as _json
+    dest.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+    exp = MapExport(
+        incident_id=payload.get("incident_id"),
+        export_format="geojson",
+        bbox_json=payload.get("bbox", []),
+        storage_key=key,
+    )
+    db.add(exp)
+    db.flush()
+    _audit(db, user.id, "map.export.geojson", "map_export", exp.id)
+    db.commit()
+    return {"id": exp.id, "download_url": f"/api/v1/map/export/{exp.id}/download"}
+
+
+@router.get("/map/export/{export_id}/download")
+def download_map_export(export_id: str, db: Session = Depends(get_db)):
+    exp = db.get(MapExport, export_id)
+    if not exp:
+        raise HTTPException(status_code=404, detail="Export not found.")
+    path = settings.report_dir / exp.storage_key
+    return FileResponse(path, media_type="application/geo+json", filename=exp.storage_key)
 
 
 @router.get("/resources")

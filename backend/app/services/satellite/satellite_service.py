@@ -1,0 +1,252 @@
+"""Multi-satellite catalogue, GeoTIFF affine extraction, and raster processing algorithms."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import tifffile
+from PIL import Image
+from sqlalchemy.orm import Session
+
+from backend.app.core.config import settings
+from backend.app.models.entities import RasterProcessingJob, RasterProduct, SatelliteScene
+
+
+def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
+    """Extract exact WGS84 bounding box and GeoJSON Polygon from GeoTIFF tags."""
+    with tifffile.TiffFile(str(tif_path)) as tif:
+        page = tif.pages[0]
+        shape = page.shape
+        height, width = (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
+        scale_tag = page.tags.get("ModelPixelScaleTag")
+        tie_tag = page.tags.get("ModelTiepointTag")
+
+        if scale_tag and tie_tag:
+            sx, sy = float(scale_tag.value[0]), float(scale_tag.value[1])
+            lon_min = float(tie_tag.value[3])
+            lat_max = float(tie_tag.value[4])
+            lon_max = lon_min + width * sx
+            lat_min = lat_max - height * sy
+            bbox = [round(lon_min, 6), round(lat_min, 6), round(lon_max, 6), round(lat_max, 6)]
+            footprint = {
+                "type": "Polygon",
+                "coordinates": [[
+                    [bbox[0], bbox[1]],
+                    [bbox[2], bbox[1]],
+                    [bbox[2], bbox[3]],
+                    [bbox[0], bbox[3]],
+                    [bbox[0], bbox[1]],
+                ]],
+            }
+            return {"width": width, "height": height, "bbox": bbox, "footprint": footprint, "crs": "EPSG:4326"}
+    return {"width": width, "height": height, "bbox": [], "footprint": {}, "crs": "Unknown"}
+
+
+def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
+    """Index real Sen1Floods11 S1Hand GeoTIFFs with metadata from Sen1Floods11_Metadata.geojson."""
+    s1_dir = Path("ml/data/raw/Sen1Floods11/v1.1/data/flood_events/HandLabeled/S1Hand")
+    meta_path = Path("ml/data/raw/Sen1Floods11/Sen1Floods11_Metadata.geojson")
+    if not s1_dir.exists():
+        return 0
+
+    event_meta: dict[str, dict[str, Any]] = {}
+    if meta_path.exists():
+        raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        for feat in raw_meta.get("features", []):
+            props = feat.get("properties", {})
+            loc = str(props.get("location", "")).strip()
+            if loc:
+                event_meta[loc] = props
+
+    imported = 0
+    for tif_path in sorted(s1_dir.glob("*.tif"))[:max_scenes]:
+        scene_id = tif_path.stem
+        if db.get(SatelliteScene, scene_id) is not None:
+            continue
+
+        event_name = scene_id.split("_")[0]
+        ev = event_meta.get(event_name, {})
+        geo = extract_geotiff_bounds(tif_path)
+        acq = str(ev.get("s1_date", "2020-01-01")).replace("/", "-")
+        digest = hashlib.sha256(tif_path.read_bytes()).hexdigest()[:16]
+
+        scene = SatelliteScene(
+            id=scene_id,
+            dataset_id="sen1floods11",
+            provider="ESA Copernicus / Cloud to Street",
+            platform="Sentinel-1",
+            sensor="C-SAR",
+            product_type="GRD_IW",
+            acquisition_at=acq,
+            footprint_json=geo["footprint"],
+            bbox_json=geo["bbox"],
+            crs=geo["crs"],
+            resolution_m=10.0,
+            bands_json=["VV", "VH"],
+            cloud_cover=None,
+            file_path=str(tif_path),
+            file_format="GeoTIFF",
+            processing_level="Level-1 GRD (dB)",
+            licence="CC BY 4.0",
+            checksum=digest,
+            status="available_offline",
+            qc_status="passed" if geo["bbox"] else "missing_georef",
+            metadata_json={
+                "event_location": event_name,
+                "iso_cc": ev.get("ISO_CC", ""),
+                "orbit": ev.get("orbit", ""),
+                "rel_orbit_num": ev.get("rel_orbit_num"),
+                "vh_thresh_db": ev.get("VH_thresh"),
+                "width": geo["width"],
+                "height": geo["height"],
+            },
+        )
+        db.add(scene)
+        imported += 1
+
+    if imported:
+        db.commit()
+    return imported
+
+
+def _stretch_u8(arr: np.ndarray, vmin: float, vmax: float, contrast: float = 1.0, brightness: float = 0.0) -> np.ndarray:
+    clean = np.nan_to_num(arr.astype(np.float32), nan=vmin, posinf=vmax, neginf=vmin)
+    norm = np.clip((clean - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
+    adj = np.clip((norm - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0)
+    return (adj * 255.0).astype(np.uint8)
+
+
+def render_s1_raster_product(
+    db: Session,
+    scene: SatelliteScene,
+    preset: str = "s1_vv",
+    contrast: float = 1.0,
+    brightness: float = 0.0,
+) -> tuple[RasterProduct, RasterProcessingJob]:
+    """Render Sentinel-1 VV, VH, SAR ratio, or documented VH-threshold water mask to PNG."""
+    tif_path = Path(scene.file_path)
+    if not tif_path.exists():
+        raise FileNotFoundError(f"Scene asset missing on disk: {tif_path}")
+
+    arr = tifffile.imread(str(tif_path))
+    vv = arr[0] if arr.ndim == 3 else arr
+    vh = arr[1] if (arr.ndim == 3 and arr.shape[0] > 1) else vv
+
+    settings.ensure_runtime_dirs()
+    out_key = f"sat_{scene.id}_{preset}_{uuid.uuid4().hex[:6]}.png"
+    out_path = settings.overlay_dir / out_key
+
+    area_km2: float | None = None
+    if preset == "s1_vv":
+        u8 = _stretch_u8(vv, -30.0, 0.0, contrast=contrast, brightness=brightness)
+        Image.fromarray(u8, mode="L").save(out_path, format="PNG")
+    elif preset == "s1_vh":
+        u8 = _stretch_u8(vh, -35.0, -5.0, contrast=contrast, brightness=brightness)
+        Image.fromarray(u8, mode="L").save(out_path, format="PNG")
+    elif preset == "s1_change":
+        ratio = np.nan_to_num(vv - vh, nan=0.0)
+        r_u8 = _stretch_u8(vv, -30.0, 0.0, contrast, brightness)
+        g_u8 = _stretch_u8(vh, -35.0, -5.0, contrast, brightness)
+        b_u8 = _stretch_u8(ratio, -5.0, 15.0, contrast, brightness)
+        Image.fromarray(np.stack([r_u8, g_u8, b_u8], axis=2), mode="RGB").save(out_path, format="PNG")
+    elif preset == "s1_water_thresh":
+        thresh = float(scene.metadata_json.get("vh_thresh_db") or -20.0)
+        valid = ~np.isnan(vh)
+        water = valid & (vh <= thresh)
+        rgba = np.zeros((vh.shape[0], vh.shape[1], 4), dtype=np.uint8)
+        rgba[water] = [6, 182, 212, 180]
+        Image.fromarray(rgba, mode="RGBA").save(out_path, format="PNG")
+        # 10m pixel = 100 m^2 = 0.0001 km^2
+        area_km2 = round(float(np.sum(water)) * (scene.resolution_m ** 2) / 1_000_000.0, 4)
+    else:
+        raise ValueError(f"Unsupported Sentinel-1 preset: {preset}")
+
+    product = RasterProduct(
+        scene_id=scene.id,
+        product_type="sar_visualization" if preset != "s1_water_thresh" else "candidate_water_mask",
+        preset_name=preset,
+        storage_key=out_key,
+        bbox_json=scene.bbox_json,
+        crs=scene.crs,
+        area_km2=area_km2,
+        metadata_json={"contrast": contrast, "brightness": brightness},
+    )
+    db.add(product)
+    db.flush()
+
+    job = RasterProcessingJob(
+        scene_id=scene.id,
+        algorithm=preset,
+        algorithm_version="0.1.0",
+        parameters_json={"contrast": contrast, "brightness": brightness},
+        status="completed",
+        output_product_id=product.id,
+        qc_json={"valid_pixels": int(np.sum(~np.isnan(vv)))},
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(product)
+    db.refresh(job)
+    return product, job
+
+
+# --- Scientific Multi-Satellite Processing Algorithms ---
+
+def compute_ndwi(green: np.ndarray, nir: np.ndarray) -> np.ndarray:
+    """McFeeters NDWI = (Green - NIR) / (Green + NIR), safe against divide-by-zero."""
+    g = green.astype(np.float32)
+    n = nir.astype(np.float32)
+    denom = g + n
+    return np.where(np.abs(denom) > 1e-6, (g - n) / denom, 0.0)
+
+
+def compute_mndwi(green: np.ndarray, swir: np.ndarray) -> np.ndarray:
+    """Xu MNDWI = (Green - SWIR) / (Green + SWIR), safe against divide-by-zero."""
+    g = green.astype(np.float32)
+    s = swir.astype(np.float32)
+    denom = g + s
+    return np.where(np.abs(denom) > 1e-6, (g - s) / denom, 0.0)
+
+
+def compute_cloud_mask(blue: np.ndarray, cirrus: np.ndarray, blue_thresh: float = 0.25, cirrus_thresh: float = 0.03) -> np.ndarray:
+    """Boolean cloud mask where reflectance exceeds documented thresholds."""
+    return (blue >= blue_thresh) | (cirrus >= cirrus_thresh)
+
+
+def compute_dem_slope_hillshade(
+    dem: np.ndarray,
+    cell_size_m: float = 30.0,
+    azimuth_deg: float = 315.0,
+    altitude_deg: float = 45.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute terrain slope (degrees) and hillshade (0..255 uint8) from elevation array."""
+    elev = dem.astype(np.float32)
+    dy, dx = np.gradient(elev, cell_size_m)
+    slope_rad = np.arctan(np.sqrt(dx * dx + dy * dy))
+    slope_deg = np.degrees(slope_rad)
+
+    aspect = np.arctan2(-dy, dx)
+    zenith = math.radians(90.0 - altitude_deg)
+    az = math.radians(azimuth_deg)
+    hs = np.cos(zenith) * np.cos(slope_rad) + np.sin(zenith) * np.sin(slope_rad) * np.cos(az - aspect)
+    hillshade = np.clip(hs * 255.0, 0, 255).astype(np.uint8)
+    return slope_deg, hillshade
+
+
+def compute_gpm_accumulation(rates_mm_hr: np.ndarray, hours_per_step: float = 0.5) -> dict[str, float]:
+    """Compute total accumulation (mm) and peak rate (mm/hr) for GPM IMERG half-hourly series."""
+    clean = np.nan_to_num(rates_mm_hr.astype(np.float32), nan=0.0)
+    total_mm = float(np.sum(clean) * hours_per_step)
+    peak_mm_hr = float(np.max(clean)) if clean.size > 0 else 0.0
+    return {
+        "total_accumulation_mm": round(total_mm, 3),
+        "peak_rate_mm_hr": round(peak_mm_hr, 3),
+        "unit_note": "Contextual precipitation estimate only; not a direct measurement of local flood depth.",
+    }

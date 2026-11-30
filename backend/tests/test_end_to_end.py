@@ -6,6 +6,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from fastapi.testclient import TestClient
@@ -15,6 +16,13 @@ from backend.app.core.config import settings
 from backend.app.db.session import Base, engine
 from backend.app.main import app
 from backend.app.services.geospatial.geo_service import bbox_intersects, parse_geojson_summary
+from backend.app.services.satellite.satellite_service import (
+    compute_cloud_mask,
+    compute_dem_slope_hillshade,
+    compute_gpm_accumulation,
+    compute_mndwi,
+    compute_ndwi,
+)
 from ml.src.datasets.flood_dataset import preprocess_image, validate_manifest
 from ml.src.evaluation.evaluate import compute_segmentation_metrics
 from ml.src.models.unet import UNet
@@ -190,3 +198,48 @@ def test_end_to_end_workstation_8_agents_and_exports():
         assert client.get(f"/api/v1/reports/{report_id}/download?format=pdf").content.startswith(b"%PDF-1.4")
         assert client.get(f"/api/v1/reports/{report_id}/download?format=json").json()["report_version"] == 1
         assert "ADVISORY ONLY" in client.get(f"/api/v1/reports/{report_id}/download?format=md").text
+
+
+def test_satellite_indices_dem_and_gpm():
+    green = np.array([[0.3, 0.1]], dtype=np.float32)
+    nir = np.array([[0.1, 0.5]], dtype=np.float32)
+    swir = np.array([[0.05, 0.4]], dtype=np.float32)
+    ndwi = compute_ndwi(green, nir)
+    mndwi = compute_mndwi(green, swir)
+    assert ndwi[0, 0] > 0.0 and ndwi[0, 1] < 0.0
+    assert mndwi[0, 0] > 0.0 and mndwi[0, 1] < 0.0
+
+    cloud = compute_cloud_mask(np.array([[0.3, 0.1]]), np.array([[0.01, 0.01]]))
+    assert bool(cloud[0, 0]) is True and bool(cloud[0, 1]) is False
+
+    dem = np.tile(np.arange(0, 100, 10, dtype=np.float32), (10, 1))
+    slope, hs = compute_dem_slope_hillshade(dem, cell_size_m=30.0)
+    assert slope.shape == (10, 10) and float(np.mean(slope)) > 0.0
+    assert hs.dtype == np.uint8
+
+    gpm = compute_gpm_accumulation(np.array([10.0, 20.0, 0.0]), hours_per_step=0.5)
+    assert gpm["total_accumulation_mm"] == 15.0
+    assert gpm["peak_rate_mm_hr"] == 20.0
+
+
+def test_sen1floods11_catalogue_render_unet_segment_and_map_export():
+    with TestClient(app) as client:
+        scenes_res = client.get("/api/v1/satellite/scenes?limit=5")
+        assert scenes_res.status_code == 200
+        items = scenes_res.json()["items"]
+        if items:
+            scene_id = items[0]["id"]
+            assert len(items[0]["bbox"]) == 4
+
+            rend = client.post(f"/api/v1/satellite/scenes/{scene_id}/render?preset=s1_vv")
+            assert rend.status_code == 201
+            img_url = rend.json()["product"]["image_url"]
+            assert client.get(img_url).status_code == 200
+
+            seg = client.post(f"/api/v1/satellite/scenes/{scene_id}/segment")
+            assert seg.status_code == 201
+            assert seg.json()["estimated_flood_area_km2"] >= 0.0
+
+        exp = client.post("/api/v1/map/export", json={"type": "FeatureCollection", "features": []})
+        assert exp.status_code == 201
+        assert client.get(exp.json()["download_url"]).status_code == 200

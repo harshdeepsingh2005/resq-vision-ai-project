@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { HazardBarChart, IncidentSpatialPlot } from "./components/Charts";
+import { GeospatialMap } from "./components/GeospatialMap";
 import {
   IconCommand,
   IconCpu,
@@ -17,6 +17,7 @@ import {
 } from "./components/Icons";
 import { IncidentWorkspace } from "./components/IncidentWorkspace";
 import { ProvenanceBadge } from "./components/ProvenanceBadge";
+import { SatelliteImageryModule } from "./pages/SatelliteImageryModule";
 import {
   AIWorkbenchModule,
   GeospatialModule,
@@ -25,12 +26,13 @@ import {
   SystemAdminModule,
   VisionLabModule,
 } from "./pages/WorkstationModules";
-import { api, type Incident, type IncidentDetail, type SystemStatus } from "./services/api";
+import { api, type Incident, type IncidentDetail, type SatelliteScene, type SystemStatus } from "./services/api";
 
 type NavModule =
   | "command"
   | "incidents"
   | "geospatial"
+  | "satellite"
   | "vision"
   | "ai"
   | "impact"
@@ -38,6 +40,8 @@ type NavModule =
   | "reports"
   | "research"
   | "admin";
+
+type InspectorTab = "observation" | "flood" | "terrain" | "exposure" | "evidence" | "ai";
 
 const NAV_GROUPS: Array<{
   heading: string;
@@ -49,6 +53,7 @@ const NAV_GROUPS: Array<{
       { id: "command", label: "Command Centre", icon: <IconCommand /> },
       { id: "incidents", label: "Incident Operations", icon: <IconIncident /> },
       { id: "geospatial", label: "Geospatial Intel", icon: <IconGlobe /> },
+      { id: "satellite", label: "Satellite Imagery", icon: <IconLayers /> },
     ],
   },
   {
@@ -75,6 +80,14 @@ export const App: React.FC = () => {
   const [nav, setNav] = useState<NavModule>("command");
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [selectedIncident, setSelectedIncident] = useState<IncidentDetail | null>(null);
+  const [scenes, setScenes] = useState<SatelliteScene[]>([]);
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  const [activeOverlay, setActiveOverlay] = useState<{ imageUrl: string; bbox: number[]; label: string } | null>(null);
+
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [timelineOpen, setTimelineOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("observation");
+
   const [system, setSystem] = useState<SystemStatus | null>(null);
   const [datasets, setDatasets] = useState<any[]>([]);
   const [ml, setMl] = useState<any>(null);
@@ -99,7 +112,7 @@ export const App: React.FC = () => {
 
   const refreshAll = async () => {
     try {
-      const [incRes, sysRes, dsRes, mlRes, geoRes, resRes, audRes] = await Promise.all([
+      const [incRes, sysRes, dsRes, mlRes, geoRes, resRes, audRes, satRes] = await Promise.all([
         api.listIncidents(),
         api.systemStatus(),
         api.listDatasets(),
@@ -107,6 +120,7 @@ export const App: React.FC = () => {
         api.listGeospatialLayers(),
         api.listResources(),
         api.systemAudit(),
+        api.listSatelliteScenes(),
       ]);
       setIncidents(incRes.items);
       setSystem(sysRes);
@@ -115,6 +129,10 @@ export const App: React.FC = () => {
       setLayers(geoRes.items);
       setResources(resRes.items);
       setAudits(audRes.items);
+      setScenes(satRes.items);
+      if (!selectedSceneId && satRes.items.length > 0) {
+        setSelectedSceneId(satRes.items[0].id);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load backend data.");
     }
@@ -124,12 +142,12 @@ export const App: React.FC = () => {
     refreshAll();
   }, []);
 
-  const openIncident = async (id: string) => {
+  const openIncident = async (id: string, switchToWorkspace = true) => {
     setErrorMsg(null);
     try {
       const detail = await api.getIncident(id);
       setSelectedIncident(detail);
-      setNav("incidents");
+      if (switchToWorkspace) setNav("incidents");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load incident.");
     }
@@ -159,11 +177,13 @@ export const App: React.FC = () => {
       setNewLon("");
       setNewDesc("");
       await refreshAll();
-      await openIncident(created.id);
+      await openIncident(created.id, true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to create incident.");
     }
   };
+
+  const activeScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
 
   const filteredIncidents = incidents.filter((inc) => {
     const matchesSearch =
@@ -181,7 +201,7 @@ export const App: React.FC = () => {
             <span className="brand-dot" aria-hidden="true" />
             RESQ-VISION AI
           </h1>
-          <p className="rail-brand-sub">Disaster Intel Ops Centre</p>
+          <p className="rail-brand-sub">Geospatial Intel Ops</p>
         </div>
 
         <nav className="rail-nav">
@@ -208,7 +228,7 @@ export const App: React.FC = () => {
         <div className="rail-footer">
           <div>Mode: {system?.offline_mode ? "Offline Local" : "Connected"}</div>
           <div>CV: {system?.cv_model.maturity_state ?? "checking"}</div>
-          <div>Ollama: {system?.ollama.reachable ? "ready" : "unreachable"}</div>
+          <div>Scenes: {scenes.length} indexed</div>
         </div>
       </aside>
 
@@ -260,115 +280,236 @@ export const App: React.FC = () => {
           )}
 
           {nav === "command" && (
-            <div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap", gap: 12 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {/* Command Centre Top Strip */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
                 <div>
-                  <h2 className="page-title">Command Centre</h2>
-                  <p className="page-subtitle" style={{ marginBottom: 0 }}>
-                    Live geospatial distribution, CV model maturity, local AI runtime health, and active flood investigations.
-                  </p>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setNav("incidents");
-                    setSelectedIncident(null);
-                    setShowCreateForm(true);
-                  }}
-                >
-                  New Incident
-                </button>
-              </div>
-
-              <div className="survey-grid-4" style={{ marginBottom: 16 }}>
-                <div className="kpi-tile">
-                  <span className="field-label">Active Investigations</span>
-                  <span className="kpi-value" style={{ color: "var(--color-cyan-bright)" }}>
-                    {incidents.filter((i) => i.status !== "archived").length}
-                  </span>
-                </div>
-                <div className="kpi-tile">
-                  <span className="field-label">CV Analyses / Media</span>
-                  <span className="kpi-value">
-                    {system?.counts.cv_analyses ?? 0} / {system?.counts.media ?? 0}
-                  </span>
-                </div>
-                <div className="kpi-tile">
-                  <span className="field-label">U-Net Readiness</span>
-                  <div>
-                    <ProvenanceBadge value={system?.cv_model.maturity_state ?? "untrained"} />
+                  <h2 className="page-title" style={{ marginBottom: 2 }}>Geospatial Command Centre</h2>
+                  <div className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
+                    Incidents: {incidents.length} · Sentinel-1 Scenes: {scenes.length} · U-Net:{" "}
+                    {system?.cv_model.maturity_state ?? "untrained"} · Ollama:{" "}
+                    {system?.ollama.reachable ? "ready" : "offline"}
                   </div>
                 </div>
-                <div className="kpi-tile">
-                  <span className="field-label">Local Ollama</span>
-                  <div>
-                    <ProvenanceBadge value={system?.ollama.reachable ? "connected" : "offline_or_unreachable"} />
-                  </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-secondary" style={{ height: 30 }} onClick={() => setInspectorOpen((v) => !v)}>
+                    {inspectorOpen ? "Hide Inspector" : "Show Inspector"}
+                  </button>
+                  <button className="btn btn-secondary" style={{ height: 30 }} onClick={() => setTimelineOpen((v) => !v)}>
+                    {timelineOpen ? "Hide Timeline" : "Show Timeline"}
+                  </button>
+                  <button
+                    className="btn btn-primary"
+                    style={{ height: 30 }}
+                    onClick={() => {
+                      setNav("incidents");
+                      setSelectedIncident(null);
+                      setShowCreateForm(true);
+                    }}
+                  >
+                    New Incident
+                  </button>
                 </div>
               </div>
 
-              <div className="split-pane" style={{ marginBottom: 16 }}>
-                <div className="survey-panel">
-                  <h3 className="section-title">Incident Distribution (WGS84)</h3>
-                  <IncidentSpatialPlot incidents={incidents} onSelect={openIncident} />
+              {/* Central Map + Collapsible Right Contextual Inspector */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: inspectorOpen ? "1fr 340px" : "1fr",
+                  gap: 14,
+                  alignItems: "start",
+                }}
+              >
+                <div className="survey-panel" style={{ padding: 12 }}>
+                  <GeospatialMap
+                    theme={theme}
+                    incidents={incidents}
+                    scenes={scenes}
+                    selectedIncidentId={selectedIncident?.id ?? null}
+                    selectedSceneId={selectedSceneId}
+                    activeOverlay={activeOverlay}
+                    onSelectIncident={(id) => openIncident(id, false)}
+                    onSelectScene={(id) => {
+                      setSelectedSceneId(id);
+                      setInspectorOpen(true);
+                    }}
+                    height={500}
+                  />
                 </div>
 
-                <div className="survey-panel">
-                  <h3 className="section-title">Incidents by Hazard</h3>
-                  <HazardBarChart incidents={incidents} />
-                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--color-border)", fontSize: 12, color: "var(--color-ink-secondary)" }}>
-                    Flood intelligence is the active MVP module. Earthquake, landslide, and fire modules are architected for future expansion.
-                  </div>
-                </div>
-              </div>
-
-              <div className="split-pane">
-                <div className="survey-panel">
-                  <h3 className="section-title">Recent Incidents</h3>
-                  {incidents.length === 0 ? (
-                    <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
-                      No incidents recorded yet. Create an incident to begin investigation.
-                    </p>
-                  ) : (
-                    <table className="survey-table">
-                      <thead>
-                        <tr>
-                          <th>Title</th>
-                          <th>Hazard</th>
-                          <th>Location</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {incidents.slice(0, 6).map((inc) => (
-                          <tr key={inc.id} style={{ cursor: "pointer" }} onClick={() => openIncident(inc.id)}>
-                            <td><strong>{inc.title}</strong></td>
-                            <td className="mono">{inc.hazard_type}</td>
-                            <td>{inc.location.label || "Unspecified"}</td>
-                            <td><ProvenanceBadge value={inc.status} /></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                <div className="survey-panel">
-                  <h3 className="section-title">Recent Analytical Activity</h3>
-                  {audits.length === 0 ? (
-                    <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>No activity recorded yet.</p>
-                  ) : (
-                    <div className="mono" style={{ fontSize: 11.5, display: "flex", flexDirection: "column", gap: 6 }}>
-                      {audits.slice(0, 7).map((a) => (
-                        <div key={a.id} style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--color-border)", paddingBottom: 4 }}>
-                          <span>{a.action}</span>
-                          <span style={{ color: "var(--color-ink-muted)" }}>{a.created_at.slice(11, 19)}</span>
-                        </div>
+                {inspectorOpen && (
+                  <aside className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div className="tab-bar" style={{ marginBottom: 4 }}>
+                      {(
+                        [
+                          ["observation", "Observation"],
+                          ["flood", "Flood"],
+                          ["terrain", "Terrain"],
+                          ["exposure", "Exposure"],
+                          ["evidence", "Evidence"],
+                          ["ai", "AI"],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          className={`tab-btn ${inspectorTab === k ? "active" : ""}`}
+                          style={{ padding: "6px 8px", fontSize: 11.5 }}
+                          onClick={() => setInspectorTab(k)}
+                        >
+                          {label}
+                        </button>
                       ))}
                     </div>
-                  )}
-                </div>
+
+                    {inspectorTab === "observation" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">Satellite Observation</h4>
+                        {!activeScene ? (
+                          <p style={{ color: "var(--color-ink-secondary)" }}>Select a Sentinel-1 footprint on the map or timeline.</p>
+                        ) : (
+                          <div className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
+                            <div><strong style={{ color: "var(--color-ink-primary)" }}>{activeScene.id}</strong></div>
+                            <div>sensor: {activeScene.platform} / {activeScene.sensor}</div>
+                            <div>date: {activeScene.acquisition_at}</div>
+                            <div>res: {activeScene.resolution_m}m · {activeScene.crs}</div>
+                            <div>bands: {activeScene.bands.join(", ")}</div>
+                            <div>orbit: {String(activeScene.metadata?.orbit ?? "N/A")}</div>
+                            <div>checksum: {activeScene.checksum}</div>
+                            <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              <button
+                                className="btn btn-secondary"
+                                style={{ height: 28 }}
+                                onClick={async () => {
+                                  const res = await api.renderSatelliteScene(activeScene.id, "s1_vv");
+                                  setActiveOverlay({ imageUrl: res.product.image_url, bbox: res.product.bbox, label: "S1 VV" });
+                                }}
+                              >
+                                Overlay VV
+                              </button>
+                              <button
+                                className="btn btn-primary"
+                                style={{ height: 28 }}
+                                onClick={async () => {
+                                  const res = await api.segmentSatelliteScene(activeScene.id);
+                                  setActiveOverlay({ imageUrl: res.image_url, bbox: res.bbox, label: "U-Net Flood Mask" });
+                                }}
+                              >
+                                Run U-Net
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {inspectorTab === "flood" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">Flood Analysis</h4>
+                        <div style={{ marginBottom: 8 }}>
+                          <ProvenanceBadge value={system?.cv_model.maturity_state ?? "untrained"} />
+                        </div>
+                        <p style={{ color: "var(--color-ink-secondary)", margin: "0 0 8px" }}>
+                          Active model: <span className="mono">{system?.cv_model.name}</span> ({system?.cv_model.weights_digest}).
+                        </p>
+                        {activeOverlay && (
+                          <div className="mono" style={{ fontSize: 11, color: "var(--color-cyan-bright)" }}>
+                            Active map overlay: {activeOverlay.label}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {inspectorTab === "terrain" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">Terrain &amp; Rainfall</h4>
+                        <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
+                          DEM slope/hillshade and GPM IMERG rainfall accumulation engines are ready. Upload a local DEM GeoTIFF or GPM raster in Geospatial Intel to overlay.
+                        </p>
+                      </div>
+                    )}
+
+                    {inspectorTab === "exposure" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">Exposure &amp; Resources</h4>
+                        <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
+                          Local layers: {layers.length} · Registered resources: {resources.length}. Population exposure is never invented without supporting datasets.
+                        </p>
+                      </div>
+                    )}
+
+                    {inspectorTab === "evidence" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">Evidence &amp; Audit</h4>
+                        {audits.slice(0, 5).map((a) => (
+                          <div key={a.id} className="mono" style={{ fontSize: 10.5, borderBottom: "1px solid var(--color-border)", padding: "4px 0" }}>
+                            {a.action} · {a.created_at.slice(11, 19)}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {inspectorTab === "ai" && (
+                      <div style={{ fontSize: 12 }}>
+                        <h4 className="section-title">AI Assessment</h4>
+                        {!selectedIncident ? (
+                          <p style={{ color: "var(--color-ink-secondary)", margin: 0 }}>
+                            Click an incident marker on the map or open Incident Operations to inspect AI assessments.
+                          </p>
+                        ) : (
+                          <div>
+                            <strong>{selectedIncident.title}</strong>
+                            <p style={{ color: "var(--color-ink-secondary)" }}>
+                              Assessments: {selectedIncident.assessments.length}
+                            </p>
+                            <button className="btn btn-primary" style={{ height: 28 }} onClick={() => setNav("incidents")}>
+                              Open Investigation
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </aside>
+                )}
               </div>
+
+              {/* Collapsible Bottom Multi-Temporal Timeline */}
+              {timelineOpen && (
+                <div className="survey-panel" style={{ padding: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                    <h3 className="section-title" style={{ margin: 0 }}>Multi-Temporal Observation Timeline</h3>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--color-ink-muted)" }}>
+                      Click a scene to zoom &amp; inspect
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4 }}>
+                    {scenes.slice(0, 14).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSceneId(s.id);
+                          setInspectorTab("observation");
+                          setInspectorOpen(true);
+                        }}
+                        style={{
+                          flex: "0 0 auto",
+                          padding: "6px 10px",
+                          borderRadius: 6,
+                          border: selectedSceneId === s.id ? "1px solid var(--color-cyan)" : "1px solid var(--color-border)",
+                          background: selectedSceneId === s.id ? "var(--color-cyan-tint)" : "var(--color-recessed)",
+                          color: "var(--color-ink-primary)",
+                          textAlign: "left",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div className="mono" style={{ fontSize: 10.5, color: "var(--color-cyan-bright)" }}>{s.acquisition_at}</div>
+                        <div className="mono" style={{ fontSize: 11, fontWeight: 600 }}>{s.id}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -390,7 +531,7 @@ export const App: React.FC = () => {
                   <div className="survey-grid-3">
                     <div className="field-group">
                       <label className="field-label" htmlFor="inc-title">Title</label>
-                      <input id="inc-title" className="input" required value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="e.g. Brahmaputra Flood — Sector 4" />
+                      <input id="inc-title" className="input" required value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="e.g. Bolivia Flood — Chip 103757" />
                     </div>
                     <div className="field-group">
                       <label className="field-label" htmlFor="inc-hazard">Hazard Type</label>
@@ -409,11 +550,11 @@ export const App: React.FC = () => {
                   <div className="survey-grid-2">
                     <div className="field-group">
                       <label className="field-label" htmlFor="inc-lat">Latitude (WGS84 optional)</label>
-                      <input id="inc-lat" className="input mono" value={newLat} onChange={(e) => setNewLat(e.target.value)} placeholder="26.1445" />
+                      <input id="inc-lat" className="input mono" value={newLat} onChange={(e) => setNewLat(e.target.value)} placeholder="-14.2120" />
                     </div>
                     <div className="field-group">
                       <label className="field-label" htmlFor="inc-lon">Longitude (WGS84 optional)</label>
-                      <input id="inc-lon" className="input mono" value={newLon} onChange={(e) => setNewLon(e.target.value)} placeholder="91.7362" />
+                      <input id="inc-lon" className="input mono" value={newLon} onChange={(e) => setNewLon(e.target.value)} placeholder="-65.2651" />
                     </div>
                   </div>
                   <div className="field-group">
@@ -426,13 +567,7 @@ export const App: React.FC = () => {
 
               <div className="survey-panel">
                 <div style={{ display: "flex", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
-                  <input
-                    className="input"
-                    style={{ maxWidth: 320 }}
-                    placeholder="Search incidents..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
+                  <input className="input" style={{ maxWidth: 320 }} placeholder="Search incidents..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
                   <select className="select" style={{ maxWidth: 200 }} value={hazardFilter} onChange={(e) => setHazardFilter(e.target.value)}>
                     <option value="all">All hazards</option>
                     <option value="flood">flood</option>
@@ -453,7 +588,7 @@ export const App: React.FC = () => {
                   </thead>
                   <tbody>
                     {filteredIncidents.map((inc) => (
-                      <tr key={inc.id} style={{ cursor: "pointer" }} onClick={() => openIncident(inc.id)}>
+                      <tr key={inc.id} style={{ cursor: "pointer" }} onClick={() => openIncident(inc.id, true)}>
                         <td><strong>{inc.title}</strong></td>
                         <td className="mono">{inc.hazard_type}</td>
                         <td>{inc.location.label || "Unspecified"}</td>
@@ -475,7 +610,7 @@ export const App: React.FC = () => {
                 refreshAll();
               }}
               onReload={async () => {
-                await openIncident(selectedIncident.id);
+                await openIncident(selectedIncident.id, true);
                 await refreshAll();
               }}
               onError={setErrorMsg}
@@ -483,6 +618,15 @@ export const App: React.FC = () => {
           )}
 
           {nav === "geospatial" && <GeospatialModule layers={layers} onRefresh={refreshAll} onError={setErrorMsg} />}
+          {nav === "satellite" && (
+            <SatelliteImageryModule
+              scenes={scenes}
+              selectedSceneId={selectedSceneId}
+              onSelectScene={setSelectedSceneId}
+              onOverlayToMap={(ov) => setActiveOverlay(ov)}
+              onError={setErrorMsg}
+            />
+          )}
           {nav === "vision" && <VisionLabModule datasets={datasets} ml={ml} />}
           {nav === "ai" && <AIWorkbenchModule system={system} />}
           {nav === "impact" && (
@@ -512,9 +656,7 @@ export const App: React.FC = () => {
               </div>
             </div>
           )}
-          {nav === "research" && (
-            <ResearchLabModule datasets={datasets} experiments={ml?.experiments ?? []} onRefresh={refreshAll} />
-          )}
+          {nav === "research" && <ResearchLabModule datasets={datasets} experiments={ml?.experiments ?? []} onRefresh={refreshAll} />}
           {nav === "admin" && <SystemAdminModule system={system} audits={audits} incidents={incidents} />}
         </main>
       </div>

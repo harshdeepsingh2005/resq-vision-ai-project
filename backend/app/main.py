@@ -16,6 +16,7 @@ from backend.app.core.config import settings
 from backend.app.db.session import Base, SessionLocal, engine
 from backend.app.models.entities import Dataset, TrainingRun
 from backend.app.services.rag.knowledge_service import sync_knowledge_corpus
+from backend.app.services.satellite.satellite_service import import_sen1floods11_scenes
 
 
 def _seed_dataset_catalogue(db) -> None:
@@ -106,6 +107,7 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         sync_knowledge_corpus(db)
         _seed_dataset_catalogue(db)
+        import_sen1floods11_scenes(db, max_scenes=40)
     yield
 
 

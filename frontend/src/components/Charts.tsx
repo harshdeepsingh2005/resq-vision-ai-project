@@ -172,3 +172,4 @@ export const AgentPipelineDiagram: React.FC<{
     </div>
   );
 };
+

@@ -313,3 +313,73 @@ class AuditEvent(Base):
     entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SatelliteScene(Base):
+    __tablename__ = "satellite_scenes"
+
+    id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    platform: Mapped[str] = mapped_column(String(64), nullable=False)
+    sensor: Mapped[str] = mapped_column(String(64), nullable=False)
+    product_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    acquisition_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    footprint_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    bbox_json: Mapped[list] = mapped_column(JSON, default=list)
+    crs: Mapped[str] = mapped_column(String(32), default="EPSG:4326")
+    resolution_m: Mapped[float] = mapped_column(Float, default=10.0)
+    bands_json: Mapped[list] = mapped_column(JSON, default=list)
+    cloud_cover: Mapped[float | None] = mapped_column(Float, nullable=True)
+    file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_format: Mapped[str] = mapped_column(String(32), default="GeoTIFF")
+    processing_level: Mapped[str] = mapped_column(String(32), default="GRD")
+    licence: Mapped[str] = mapped_column(String(120), default="CC BY 4.0")
+    checksum: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(32), default="available_offline")
+    qc_status: Mapped[str] = mapped_column(String(32), default="passed")
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class RasterProduct(Base):
+    __tablename__ = "raster_products"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    scene_id: Mapped[str] = mapped_column(String(120), ForeignKey("satellite_scenes.id"), index=True, nullable=False)
+    incident_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("incidents.id"), nullable=True)
+    product_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    preset_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    bbox_json: Mapped[list] = mapped_column(JSON, default=list)
+    crs: Mapped[str] = mapped_column(String(32), default="EPSG:4326")
+    area_km2: Mapped[float | None] = mapped_column(Float, nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RasterProcessingJob(Base):
+    __tablename__ = "raster_processing_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    scene_id: Mapped[str] = mapped_column(String(120), ForeignKey("satellite_scenes.id"), index=True, nullable=False)
+    algorithm: Mapped[str] = mapped_column(String(64), nullable=False)
+    algorithm_version: Mapped[str] = mapped_column(String(32), default="0.1.0")
+    parameters_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="completed")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=utcnow)
+    output_product_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("raster_products.id"), nullable=True)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    qc_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MapExport(Base):
+    __tablename__ = "map_exports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    incident_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    export_format: Mapped[str] = mapped_column(String(32), default="geojson")
+    bbox_json: Mapped[list] = mapped_column(JSON, default=list)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
