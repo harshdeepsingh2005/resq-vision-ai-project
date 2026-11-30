@@ -441,5 +441,26 @@ def test_geokeys_latitudes_and_temporal_affine_validation(tmp_path: Path):
 
     no_georef_tif = tmp_path / "no_georef.tif"
     tifffile.imwrite(str(no_georef_tif), arr, extratags=[(34735, "H", len(geokeys), geokeys, True)])
-    assert compute_geodesic_pixel_area_m2(no_georef_tif)["method"] == "unverified_no_georef"
-    assert extract_geotiff_bounds(no_georef_tif)["error"] == "missing_georef_tags"
+    no_georef_area = compute_geodesic_pixel_area_m2(no_georef_tif)
+    no_georef_bounds = extract_geotiff_bounds(no_georef_tif)
+    assert no_georef_area["method"] == "unverified_no_georef"
+    assert no_georef_area["crs"] == "Unknown"
+    assert no_georef_bounds["error"] == "missing_georef_tags"
+    assert no_georef_bounds["crs"] == "Unknown"
+
+    # Non-zero tiepoint pixel coordinates (I=4, J=4) mapping to identical (0,0) origin [10.0, 0.0016]
+    ij_tif = tmp_path / "ij_tiepoint.tif"
+    tifffile.imwrite(
+        str(ij_tif),
+        arr,
+        extratags=[
+            (33550, "d", 3, (0.0001, 0.0001, 0.0), True),
+            (33922, "d", 6, (4.0, 4.0, 0.0, 10.0004, 0.0012, 0.0), True),
+            (34735, "H", len(geokeys), geokeys, True),
+        ],
+    )
+    ij_bounds = extract_geotiff_bounds(ij_tif)
+    assert ij_bounds["bbox"] == [10.0, 0.0, 10.0016, 0.0016]
+    s_ij = SatelliteScene(id="s_ij", dataset_id="d", provider="p", platform="S1", sensor="C-SAR", product_type="GRD", acquisition_at="2020-01-07", bbox_json=[10.0, 0.0, 10.0016, 0.0016], crs="EPSG:4326", resolution_m=10.0, file_path=str(ij_tif), metadata_json={})
+    res_ij = compare_scenes_temporal(s1, s_ij)
+    assert res_ij["valid_pixels"] == 256

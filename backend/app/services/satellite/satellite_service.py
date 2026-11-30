@@ -44,115 +44,31 @@ def _has_rotation_or_shear(page: Any) -> bool:
     return abs(vals[1]) > 1e-9 or abs(vals[4]) > 1e-9
 
 
-def compute_geodesic_pixel_area_m2(tif_path: Path) -> dict[str, Any]:
-    """Compute approximate WGS84 ellipsoidal pixel area in m^2 from GeoTIFF GeoKeys, tiepoint, and scale (EPSG:4326)."""
+def _extract_georef(tif_path: Path) -> dict[str, Any]:
+    """Validate GeoTIFF CRS GeoKeys and extract full north-up affine transform (accounting for tiepoint I, J)."""
     with tifffile.TiffFile(str(tif_path)) as tif:
         page = tif.pages[0]
         shape = page.shape
         height, width = (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
         scale_tag = page.tags.get("ModelPixelScaleTag")
         tie_tag = page.tags.get("ModelTiepointTag")
+        xform_tag = page.tags.get("ModelTransformationTag")
         geokey_tag = page.tags.get("GeoKeyDirectoryTag")
         epsg = _parse_epsg_from_geokeys(geokey_tag.value if geokey_tag else None)
 
         if _has_rotation_or_shear(page):
             return {
-                "verified": False,
-                "crs": f"EPSG:{epsg}" if epsg else "Unknown",
-                "pixel_area_m2": None,
-                "method": "rotated_or_sheared_grid_unsupported",
-                "sx": None,
-                "sy": None,
-                "tiepoint_origin": None,
-            }
-        if epsg != 4326:
-            return {
-                "verified": False,
-                "crs": f"EPSG:{epsg}" if epsg else "Unknown",
-                "pixel_area_m2": None,
-                "method": "unsupported_or_unknown_crs",
-                "sx": None,
-                "sy": None,
-                "tiepoint_origin": None,
-            }
-        if not scale_tag or not tie_tag or len(scale_tag.value) < 2 or len(tie_tag.value) < 5:
-            return {
-                "verified": False,
-                "crs": "EPSG:4326",
-                "pixel_area_m2": None,
-                "method": "unverified_no_georef",
-                "sx": None,
-                "sy": None,
-                "tiepoint_origin": None,
-            }
-
-        sx, sy = float(scale_tag.value[0]), float(scale_tag.value[1])
-        if sx <= 0 or sy <= 0:
-            return {
-                "verified": False,
-                "crs": "EPSG:4326",
-                "pixel_area_m2": None,
-                "method": "unverified_invalid_pixel_scale",
-                "sx": None,
-                "sy": None,
-                "tiepoint_origin": None,
-            }
-
-        lon_min = float(tie_tag.value[3])
-        lat_max = float(tie_tag.value[4])
-        lat_min = lat_max - height * sy
-        lat_mid = (lat_min + lat_max) / 2.0
-
-        # WGS84 ellipsoidal meridional and prime-vertical radii at mean latitude (approximate)
-        a = 6378137.0
-        e2 = 0.00669437999014
-        phi = math.radians(lat_mid)
-        sin_phi = math.sin(phi)
-        denom = 1.0 - e2 * sin_phi * sin_phi
-        meridional_r = a * (1.0 - e2) / (denom ** 1.5)
-        prime_vertical_r = a / math.sqrt(denom)
-        dy_m = math.radians(sy) * meridional_r
-        dx_m = math.radians(sx) * prime_vertical_r * math.cos(phi)
-
-        return {
-            "verified": True,
-            "crs": "EPSG:4326",
-            "pixel_area_m2": round(dx_m * dy_m, 4),
-            "method": "approximate_geodesic_mean_lat_epsg4326",
-            "sx": sx,
-            "sy": sy,
-            "tiepoint_origin": [lon_min, lat_max],
-            "width": width,
-            "height": height,
-        }
-
-
-def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
-    """Validate GeoTIFF CRS GeoKeys and extract WGS84 bounding box and GeoJSON Polygon."""
-    with tifffile.TiffFile(str(tif_path)) as tif:
-        page = tif.pages[0]
-        shape = page.shape
-        height, width = (shape[1], shape[2]) if len(shape) == 3 else (shape[0], shape[1])
-        scale_tag = page.tags.get("ModelPixelScaleTag")
-        tie_tag = page.tags.get("ModelTiepointTag")
-        geokey_tag = page.tags.get("GeoKeyDirectoryTag")
-        epsg = _parse_epsg_from_geokeys(geokey_tag.value if geokey_tag else None)
-
-        if _has_rotation_or_shear(page):
-            return {
+                "valid": False,
                 "width": width,
                 "height": height,
-                "bbox": [],
-                "footprint": {},
                 "crs": f"EPSG:{epsg}" if epsg else "Unknown",
                 "error": "rotated_or_sheared_grid_unsupported",
             }
         if epsg != 4326:
             return {
+                "valid": False,
                 "width": width,
                 "height": height,
-                "bbox": [],
-                "footprint": {},
                 "crs": f"EPSG:{epsg}" if epsg else "Unknown",
                 "error": "unsupported_or_unknown_crs",
             }
@@ -160,24 +76,123 @@ def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
         if scale_tag and tie_tag and len(scale_tag.value) >= 2 and len(tie_tag.value) >= 5:
             sx, sy = float(scale_tag.value[0]), float(scale_tag.value[1])
             if sx <= 0 or sy <= 0:
-                return {"width": width, "height": height, "bbox": [], "footprint": {}, "crs": "EPSG:4326", "error": "invalid_pixel_scale"}
-            lon_min = float(tie_tag.value[3])
-            lat_max = float(tie_tag.value[4])
-            lon_max = lon_min + width * sx
-            lat_min = lat_max - height * sy
-            bbox = [round(lon_min, 6), round(lat_min, 6), round(lon_max, 6), round(lat_max, 6)]
-            footprint = {
-                "type": "Polygon",
-                "coordinates": [[
-                    [bbox[0], bbox[1]],
-                    [bbox[2], bbox[1]],
-                    [bbox[2], bbox[3]],
-                    [bbox[0], bbox[3]],
-                    [bbox[0], bbox[1]],
-                ]],
+                return {"valid": False, "width": width, "height": height, "crs": "Unknown", "error": "invalid_pixel_scale"}
+            tie_i, tie_j = float(tie_tag.value[0]), float(tie_tag.value[1])
+            tie_x, tie_y = float(tie_tag.value[3]), float(tie_tag.value[4])
+            lon_min = tie_x - tie_i * sx
+            lat_max = tie_y + tie_j * sy
+            affine = (sx, 0.0, lon_min, 0.0, -sy, lat_max)
+            return {
+                "valid": True,
+                "width": width,
+                "height": height,
+                "crs": "EPSG:4326",
+                "sx": sx,
+                "sy": sy,
+                "lon_min": lon_min,
+                "lat_max": lat_max,
+                "affine": affine,
             }
-            return {"width": width, "height": height, "bbox": bbox, "footprint": footprint, "crs": "EPSG:4326"}
-    return {"width": width, "height": height, "bbox": [], "footprint": {}, "crs": "EPSG:4326", "error": "missing_georef_tags"}
+
+        if xform_tag and getattr(xform_tag, "value", None) and len(xform_tag.value) >= 8:
+            vals = [float(v) for v in xform_tag.value]
+            sx, sy = vals[0], -vals[5]
+            if sx <= 0 or sy <= 0:
+                return {"valid": False, "width": width, "height": height, "crs": "Unknown", "error": "invalid_pixel_scale"}
+            lon_min, lat_max = vals[3], vals[7]
+            affine = (vals[0], vals[1], vals[3], vals[4], vals[5], vals[7])
+            return {
+                "valid": True,
+                "width": width,
+                "height": height,
+                "crs": "EPSG:4326",
+                "sx": sx,
+                "sy": sy,
+                "lon_min": lon_min,
+                "lat_max": lat_max,
+                "affine": affine,
+            }
+
+        return {"valid": False, "width": width, "height": height, "crs": "Unknown", "error": "missing_georef_tags"}
+
+
+def compute_geodesic_pixel_area_m2(tif_path: Path) -> dict[str, Any]:
+    """Compute approximate WGS84 ellipsoidal pixel area in m^2 from GeoTIFF GeoKeys, tiepoint (I,J), and scale (EPSG:4326)."""
+    geo = _extract_georef(tif_path)
+    if not geo["valid"]:
+        err = geo["error"]
+        method = {
+            "missing_georef_tags": "unverified_no_georef",
+            "invalid_pixel_scale": "unverified_invalid_pixel_scale",
+        }.get(err, err)
+        return {
+            "verified": False,
+            "crs": geo["crs"],
+            "pixel_area_m2": None,
+            "method": method,
+            "sx": None,
+            "sy": None,
+            "tiepoint_origin": None,
+            "affine": None,
+        }
+
+    sx, sy = geo["sx"], geo["sy"]
+    lon_min, lat_max = geo["lon_min"], geo["lat_max"]
+    lat_min = lat_max - geo["height"] * sy
+    lat_mid = (lat_min + lat_max) / 2.0
+
+    # WGS84 ellipsoidal meridional and prime-vertical radii at mean latitude (approximate)
+    a = 6378137.0
+    e2 = 0.00669437999014
+    phi = math.radians(lat_mid)
+    sin_phi = math.sin(phi)
+    denom = 1.0 - e2 * sin_phi * sin_phi
+    meridional_r = a * (1.0 - e2) / (denom ** 1.5)
+    prime_vertical_r = a / math.sqrt(denom)
+    dy_m = math.radians(sy) * meridional_r
+    dx_m = math.radians(sx) * prime_vertical_r * math.cos(phi)
+
+    return {
+        "verified": True,
+        "crs": "EPSG:4326",
+        "pixel_area_m2": round(dx_m * dy_m, 4),
+        "method": "approximate_geodesic_mean_lat_epsg4326",
+        "sx": sx,
+        "sy": sy,
+        "tiepoint_origin": [lon_min, lat_max],
+        "affine": geo["affine"],
+        "width": geo["width"],
+        "height": geo["height"],
+    }
+
+
+def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
+    """Validate GeoTIFF CRS GeoKeys and extract WGS84 bounding box and GeoJSON Polygon."""
+    geo = _extract_georef(tif_path)
+    if not geo["valid"]:
+        return {
+            "width": geo["width"],
+            "height": geo["height"],
+            "bbox": [],
+            "footprint": {},
+            "crs": geo["crs"],
+            "error": geo["error"],
+        }
+    lon_min, lat_max = geo["lon_min"], geo["lat_max"]
+    lon_max = lon_min + geo["width"] * geo["sx"]
+    lat_min = lat_max - geo["height"] * geo["sy"]
+    bbox = [round(lon_min, 6), round(lat_min, 6), round(lon_max, 6), round(lat_max, 6)]
+    footprint = {
+        "type": "Polygon",
+        "coordinates": [[
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[1]],
+            [bbox[2], bbox[3]],
+            [bbox[0], bbox[3]],
+            [bbox[0], bbox[1]],
+        ]],
+    }
+    return {"width": geo["width"], "height": geo["height"], "bbox": bbox, "footprint": footprint, "crs": "EPSG:4326"}
 
 
 def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
@@ -437,11 +452,13 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
         raise ValueError("Raster dimensions differ; grids are misaligned.")
     if abs(pre_geo["sx"] - post_geo["sx"]) > 1e-9 or abs(pre_geo["sy"] - post_geo["sy"]) > 1e-9:
         raise ValueError("Pixel scales differ between scenes; resample/align before comparing.")
-    pre_orig = pre_geo["tiepoint_origin"]
-    post_orig = post_geo["tiepoint_origin"]
+    pre_aff = pre_geo["affine"]
+    post_aff = post_geo["affine"]
+    if abs(pre_aff[1] - post_aff[1]) > 1e-9 or abs(pre_aff[3] - post_aff[3]) > 1e-9:
+        raise ValueError("Affine rotation/shear terms differ; grids are misaligned.")
     tol_x = max(pre_geo["sx"] * 1e-4, 1e-9)
     tol_y = max(pre_geo["sy"] * 1e-4, 1e-9)
-    if abs(pre_orig[0] - post_orig[0]) > tol_x or abs(pre_orig[1] - post_orig[1]) > tol_y:
+    if abs(pre_aff[2] - post_aff[2]) > tol_x or abs(pre_aff[5] - post_aff[5]) > tol_y:
         raise ValueError("Affine tiepoint origins differ; grids are misaligned.")
 
     pre_arr = tifffile.imread(pre_scene.file_path)
