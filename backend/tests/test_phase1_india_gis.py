@@ -173,3 +173,8 @@ def test_india_holdout_manifest_and_india_scene_indexing(isolated_phase1_db):
         r_ctx = client.post("/api/v1/geospatial/india/context", json={"latitude": 26.55, "longitude": 93.20})
         assert r_ctx.status_code == 200
         assert "Assam" in r_ctx.json()["states"]
+
+        r_exp = client.post("/api/v1/exposure/analyze", json={"bbox": [93.05, 26.40, 93.35, 26.70], "india_layer": "india_districts"})
+        assert r_exp.status_code == 200
+        assert r_exp.json()["status"] == "completed"
+        assert r_exp.json()["affected_count"] >= 1

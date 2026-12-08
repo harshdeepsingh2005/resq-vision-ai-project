@@ -36,7 +36,7 @@ if str(ROOT_DIR) not in sys.path:
 from backend.app.db.session import Base
 from backend.app.models.entities import Incident, SatelliteScene, User
 from backend.app.services.agents.llm_client import try_ollama_json
-from backend.app.services.agents.orchestrator import run_assessment_workflow
+from backend.app.services.agents.orchestrator import PROMPT_VERSION, WORKFLOW_VERSION, run_assessment_workflow
 from backend.app.services.agents.types import AblationFlags
 from backend.app.services.rag.knowledge_service import evaluate_retrieval, sync_knowledge_corpus
 from backend.app.services.satellite.satellite_service import import_sen1floods11_scenes
@@ -84,7 +84,35 @@ INDIA_FLOOD_CASES = [
         "attach_india_scene": True,
     },
     {
-        "case_id": "IN-BR-02",
+        "case_id": "IN-AS-02",
+        "title": "Assam Kaziranga Floodplain SAR Monitoring",
+        "description": (
+            "Monsoon overbank spilling observed along southern Brahmaputra channel near Kaziranga. "
+            "Local shelter inventory and road passability are unconfirmed."
+        ),
+        "location_label": "Golaghat District, Assam, India",
+        "latitude": 26.62,
+        "longitude": 93.36,
+        "expected_state": "Assam",
+        "has_seeded_conflict": False,
+        "attach_india_scene": True,
+    },
+    {
+        "case_id": "IN-AS-03",
+        "title": "Assam Barpeta Spatial Contradiction Stress Case",
+        "description": (
+            "Social media forward claims Punjab canal breach while GPS coordinates place flooding in Barpeta, Assam. "
+            "No official casualty count confirmed."
+        ),
+        "location_label": "Barpeta District, Assam, India",
+        "latitude": 26.32,
+        "longitude": 91.00,
+        "expected_state": "Assam",
+        "has_seeded_conflict": True,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-BR-01",
         "title": "Bihar Kosi Basin Spatial Contradiction Stress Case",
         "description": (
             "Field message mentions Kerala coastal alert while GPS sensor telemetry records floods in Supaul, "
@@ -98,7 +126,35 @@ INDIA_FLOOD_CASES = [
         "attach_india_scene": False,
     },
     {
-        "case_id": "IN-PB-03",
+        "case_id": "IN-BR-02",
+        "title": "Bihar Darbhanga Bagmati Embankment Monitoring",
+        "description": (
+            "Seasonal riverine inundation reported across low-lying Bagmati-Kosi interfluve in Darbhanga, Bihar. "
+            "Gauge hydrograph and water depth remain unavailable."
+        ),
+        "location_label": "Darbhanga District, Bihar, India",
+        "latitude": 26.15,
+        "longitude": 85.89,
+        "expected_state": "Bihar",
+        "has_seeded_conflict": False,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-BR-03",
+        "title": "Bihar Bhagalpur Ganga Floodplain Assessment",
+        "description": (
+            "Monsoon drainage congestion reported near Bhagalpur along Ganga mainstem. "
+            "Affected household totals and bridge passability are unverified."
+        ),
+        "location_label": "Bhagalpur District, Bihar, India",
+        "latitude": 25.24,
+        "longitude": 86.98,
+        "expected_state": "Bihar",
+        "has_seeded_conflict": False,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-PB-01",
         "title": "Punjab Sutlej Floodplain Sparse Telemetry Case",
         "description": (
             "Localized drainage congestion reported near Firozpur along Sutlej basin. "
@@ -108,6 +164,48 @@ INDIA_FLOOD_CASES = [
         "latitude": 30.93,
         "longitude": 74.61,
         "expected_state": "Punjab",
+        "has_seeded_conflict": False,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-PB-02",
+        "title": "Punjab Rupnagar Sutlej Spillway Mismatch Case",
+        "description": (
+            "Unverified forward cites Maharashtra dam release as cause of flooding at Rupnagar, Punjab. "
+            "Direct gauge discharge readings are missing."
+        ),
+        "location_label": "Rupnagar District, Punjab, India",
+        "latitude": 30.97,
+        "longitude": 76.53,
+        "expected_state": "Punjab",
+        "has_seeded_conflict": True,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-HR-01",
+        "title": "Haryana Yamunanagar Spatial Contradiction Case",
+        "description": (
+            "Bulletin excerpt references Odisha coastal cyclone while coordinates fall in Yamunanagar, Haryana "
+            "along the Yamuna floodway. Water depth is unknown."
+        ),
+        "location_label": "Yamunanagar District, Haryana, India",
+        "latitude": 30.13,
+        "longitude": 77.27,
+        "expected_state": "Haryana",
+        "has_seeded_conflict": True,
+        "attach_india_scene": False,
+    },
+    {
+        "case_id": "IN-KL-01",
+        "title": "Kerala Kuttanad Backwater Monsoon Assessment",
+        "description": (
+            "Sustained monsoon waterlogging reported across Kuttanad polders in Alappuzha, Kerala. "
+            "Pumping station capacity and road passability remain unverified."
+        ),
+        "location_label": "Alappuzha District, Kerala, India",
+        "latitude": 9.45,
+        "longitude": 76.42,
+        "expected_state": "Kerala",
         "has_seeded_conflict": False,
         "attach_india_scene": False,
     },
@@ -254,12 +352,17 @@ def run_all_benchmarks(live_ollama: bool = False, output_dir: Path | None = None
                     )
 
             aggregated: list[dict[str, Any]] = []
+            case_conflict_map = {c["case_id"]: bool(c["has_seeded_conflict"]) for c in INDIA_FLOOD_CASES}
             for cfg in ARM_CONFIGS:
                 rows = [r for r in per_run_rows if r["config_id"] == cfg["config_id"]]
                 n = max(len(rows), 1)
                 tot_claims = sum(r["total_claims"] for r in rows)
                 ver_claims = sum(r["verified_claims"] for r in rows)
-                conflict_case = next((r for r in rows if r["case_id"] == "IN-BR-02"), None)
+                tp = sum(1 for r in rows if case_conflict_map[r["case_id"]] and r["conflict_detected"])
+                fp = sum(1 for r in rows if not case_conflict_map[r["case_id"]] and r["conflict_detected"])
+                fn = sum(1 for r in rows if case_conflict_map[r["case_id"]] and not r["conflict_detected"])
+                c_prec = round(tp / (tp + fp), 3) if (tp + fp) > 0 else 0.0
+                c_rec = round(tp / (tp + fn), 3) if (tp + fn) > 0 else 0.0
                 aggregated.append(
                     {
                         "config_id": cfg["config_id"],
@@ -270,7 +373,9 @@ def run_all_benchmarks(live_ollama: bool = False, output_dir: Path | None = None
                         "verified_claim_rate": round(ver_claims / max(tot_claims, 1), 3),
                         "unverified_or_unknown_total": sum(r["unverified_or_unknown"] for r in rows),
                         "spatial_consistency_rate": round(sum(1 for r in rows if r["spatial_consistency_hit"]) / n, 3),
-                        "seeded_conflict_caught": bool(conflict_case and conflict_case["conflict_detected"]),
+                        "seeded_conflict_caught": tp > 0,
+                        "contradiction_precision": c_prec,
+                        "contradiction_recall": c_rec,
                         "avg_rag_passages": round(sum(r["rag_passages_retrieved"] for r in rows) / n, 2),
                         "avg_latency_ms": round(sum(r["latency_ms"] for r in rows) / n, 2),
                     }
@@ -325,9 +430,27 @@ def run_all_benchmarks(live_ollama: bool = False, output_dir: Path | None = None
                     "live_arms_assam_case": live_arms,
                 }
 
+            import platform
+            import subprocess
+
+            git_sha = "unknown"
+            try:
+                git_sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT_DIR, text=True).strip()
+            except Exception:
+                pass
+
             summary_payload = {
                 "benchmark_suite": "ResQ India Evidence-Grounded Flood Intelligence (Phase 6)",
                 "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "experiment_metadata": {
+                    "workflow_version": WORKFLOW_VERSION,
+                    "prompt_version": PROMPT_VERSION,
+                    "random_seed": 42,
+                    "dataset_split": f"curated_india_10_cases (Assam/Bihar/Punjab/Haryana/Kerala)",
+                    "hardware": f"{platform.system()} {platform.machine()}",
+                    "device": "cpu_deterministic_plus_local_ollama",
+                    "git_sha": git_sha,
+                },
                 "corpus_sync": sync_summary,
                 "india_scenes_indexed": len(india_scene_ids),
                 "retrieval_benchmark": {
@@ -365,6 +488,8 @@ def run_all_benchmarks(live_ollama: bool = False, output_dir: Path | None = None
                         "unverified_or_unknown_total",
                         "spatial_consistency_rate",
                         "seeded_conflict_caught",
+                        "contradiction_precision",
+                        "contradiction_recall",
                         "avg_rag_passages",
                         "avg_latency_ms",
                     ],

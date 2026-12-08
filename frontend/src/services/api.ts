@@ -371,6 +371,77 @@ export const api = {
         score: number;
       }>;
     }>(`/guidance/search?q=${encodeURIComponent(q)}`),
+  askKnowledge: (payload: {
+    query: string;
+    incident_id?: string | null;
+    top_k?: number;
+    history?: Array<{ role: string; text: string }>;
+  }) =>
+    request<{
+      query: string;
+      answer: string;
+      citations: Array<{
+        source_id: string;
+        title: string;
+        publisher: string;
+        section: string;
+        score: number;
+      }>;
+      chunks: Array<{
+        source_id: string;
+        chunk_id: string;
+        title: string;
+        publisher: string;
+        published_at: string;
+        section: string;
+        text: string;
+        score: number;
+      }>;
+      model_used: string;
+      grounded: boolean;
+    }>("/knowledge/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  checkLiveFlood: (lat: number, lon: number, label?: string) =>
+    request<{
+      label: string;
+      latitude: number;
+      longitude: number;
+      live_available: boolean;
+      source: string;
+      fetched_at: string;
+      river_discharge_m3s: number | null;
+      river_discharge_mean_m3s: number | null;
+      river_discharge_peak_7d_m3s: number | null;
+      rain_24h_mm: number | null;
+      rain_72h_mm: number | null;
+      risk_level: "Normal" | "Elevated" | "High" | "Unknown";
+      risk_reason: string;
+      cached: boolean;
+    }>(`/live/flood-check?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}${label ? `&label=${encodeURIComponent(label)}` : ""}`),
+  getLiveIndiaWatch: (limit = 10) =>
+    request<{
+      items: Array<{
+        id: string;
+        state: string;
+        district: string;
+        river: string;
+        lat: number;
+        lon: number;
+        live_available: boolean;
+        river_discharge_m3s: number | null;
+        rain_24h_mm: number | null;
+        rain_72h_mm: number | null;
+        risk_level: "Normal" | "Elevated" | "High" | "Unknown";
+        risk_reason: string;
+      }>;
+      total: number;
+      live_connected: boolean;
+      elevated_count: number;
+      fetched_at: string;
+    }>(`/live/india-watch?limit=${limit}`),
   listGuidanceSources: () =>
     request<{
       items: Array<{
@@ -622,6 +693,23 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   listResearchRuns: () => request<{ items: ResearchRunItem[]; total: number }>("/research/runs"),
+  getBenchmarkSummary: () =>
+    request<{
+      available: boolean;
+      generated_at_utc?: string;
+      experiment_metadata?: Record<string, unknown>;
+      retrieval_benchmark?: { query_count: number; recall_at_1: number; recall_at_3: number; recall_at_5: number; mrr: number };
+      arm_and_ablation_summary?: Array<{
+        config_id: string;
+        cases_evaluated: number;
+        avg_claims_per_case: number;
+        verified_claim_rate: number;
+        spatial_consistency_rate: number;
+        contradiction_precision: number;
+        contradiction_recall: number;
+        avg_latency_ms: number;
+      }>;
+    }>("/research/benchmark-summary"),
   getIndiaMlEvaluation: () => request<IndiaMlEvaluation>("/ml/india-evaluation"),
   evaluateGuidance: (queries: Array<{ query: string; expected_source_ids: string[]; region?: string }>, top_k = 5) =>
     request<{ query_count: number; recall_at_1: number; recall_at_3: number; mrr: number; details: Array<Record<string, unknown>> }>("/guidance/evaluate", {

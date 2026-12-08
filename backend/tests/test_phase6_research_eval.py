@@ -24,12 +24,18 @@ def test_phase6_reproducible_benchmark_suite(tmp_path: Path) -> None:
         "ablation_single_agent",
     }
 
-    # Arm C must outperform Arm A on verified claim rate and spatial consistency
+    # Arm C must outperform Arm A on verified claim rate, spatial consistency, and contradiction recall
+    assert rows["arm_c_multi_agent"]["cases_evaluated"] == 10
     assert rows["arm_c_multi_agent"]["spatial_consistency_rate"] == 1.0
     assert rows["arm_a_llm"]["spatial_consistency_rate"] == 0.0
     assert rows["arm_c_multi_agent"]["verified_claim_rate"] > rows["arm_a_llm"]["verified_claim_rate"]
     assert rows["arm_c_multi_agent"]["seeded_conflict_caught"] is True
+    assert rows["arm_c_multi_agent"]["contradiction_recall"] == 1.0
     assert rows["ablation_wo_geospatial"]["spatial_consistency_rate"] == 0.0
+
+    meta = summary["experiment_metadata"]
+    assert meta["random_seed"] == 42
+    assert "workflow_version" in meta and "prompt_version" in meta and "device" in meta
 
     assert (tmp_path / "benchmark_summary.json").exists()
     assert (tmp_path / "benchmark_summary.csv").exists()

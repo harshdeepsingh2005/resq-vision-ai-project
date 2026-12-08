@@ -1,3 +1,5 @@
+> **Historical Snapshot (`2026-11-30`, ResQ-Vision AI baseline):** Preserved for audit history. For the current ResQ India implementation status, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+
 # Implementation Status & Known Limitations
 
 ## Implemented & Verified

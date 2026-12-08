@@ -758,6 +758,41 @@ def render_ground_truth_and_jrc_masks(db: Session, scene: SatelliteScene) -> dic
     return out
 
 
+def compute_dem_flat_mask(
+    scene: SatelliteScene,
+    target_shape: tuple[int, int],
+    max_slope_deg: float = 8.0,
+) -> np.ndarray | None:
+    """Return boolean mask (H, W) where terrain slope <= max_slope_deg, or None if DEM unavailable."""
+    dem_dir = settings.external_data_dir / "dem_glo30"
+    if not settings.safe_exists(dem_dir) or len(scene.bbox_json) != 4:
+        return None
+    try:
+        import rasterio
+        from rasterio.windows import from_bounds
+
+        lon_min, lat_min, lon_max, lat_max = [float(v) for v in scene.bbox_json]
+        lat_deg = int(math.floor(lat_min))
+        lon_deg = int(math.floor(lon_min))
+        tile_path = dem_dir / f"Copernicus_DSM_COG_10_N{lat_deg:02d}_00_E{lon_deg:03d}_00_DEM.tif"
+        if not settings.safe_exists(tile_path):
+            return None
+        with rasterio.open(tile_path) as src:
+            win = from_bounds(lon_min, lat_min, lon_max, lat_max, transform=src.transform)
+            elev = src.read(1, window=win, boundless=True, fill_value=np.nan).astype(np.float32)
+        if not np.any(np.isfinite(elev)):
+            return None
+        slope_deg, _ = compute_dem_slope_hillshade(
+            np.nan_to_num(elev, nan=float(np.nanmedian(elev))),
+            cell_size_m=30.0,
+        )
+        h, w = target_shape
+        slope_img = Image.fromarray(slope_deg.astype(np.float32), mode="F").resize((w, h), Image.Resampling.BILINEAR)
+        return np.asarray(slope_img, dtype=np.float32) <= max_slope_deg
+    except Exception:
+        return None
+
+
 def compute_scene_dem_terrain(db: Session, scene: SatelliteScene) -> dict[str, Any]:
     """Extract Copernicus DEM GLO-30 elevation, slope, and hillshade overlay for a scene bbox."""
     dem_dir = settings.external_data_dir / "dem_glo30"

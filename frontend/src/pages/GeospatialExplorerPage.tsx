@@ -38,6 +38,7 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
   const [lonInput, setLonInput] = useState("93.20");
   const [aoiBbox, setAoiBbox] = useState<number[] | null>(null);
   const [indiaCtx, setIndiaCtx] = useState<IndiaContextResponse | null>(null);
+  const [liveFlood, setLiveFlood] = useState<Awaited<ReturnType<typeof api.checkLiveFlood>> | null>(null);
   const [exposureLayer, setExposureLayer] = useState<
     "india_osm_critical_infra" | "india_settlements" | "india_districts" | "india_rivers"
   >("india_osm_critical_infra");
@@ -58,8 +59,12 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
   const handlePointQuery = async (lat: number, lon: number) => {
     setErrorMsg(null);
     try {
-      const res = await api.queryIndiaContext({ latitude: lat, longitude: lon, river_buffer_km: 25, settlement_buffer_km: 35 });
+      const [res, liveRes] = await Promise.all([
+        api.queryIndiaContext({ latitude: lat, longitude: lon, river_buffer_km: 25, settlement_buffer_km: 35 }),
+        api.checkLiveFlood(lat, lon).catch(() => null),
+      ]);
       setIndiaCtx(res);
+      if (liveRes) setLiveFlood(liveRes);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to query India GIS context");
     }
@@ -105,9 +110,9 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
       <div className="split-pane" style={{ gridTemplateColumns: "minmax(0, 1.55fr) 390px", gap: 14, alignItems: "start" }}>
         <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div>
-            <h2 className="section-title" style={{ margin: 0 }}>India Geospatial Vector & Exposure Explorer</h2>
-            <span className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
-              Click anywhere on India to query EPSG:7755 State/District/River context, or draw an AOI for Shapely intersection
+            <h2 className="section-title" style={{ margin: 0 }}>Live Flood &amp; Infrastructure Map</h2>
+            <span style={{ fontSize: 12, color: "var(--color-ink-secondary)" }}>
+              Click anywhere on India to check nearby rivers, towns, and districts, or draw a box to scan an area
             </span>
           </div>
 
@@ -134,7 +139,7 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
 
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <h3 className="section-title" style={{ margin: 0 }}>India Point Spatial Query</h3>
+            <h3 className="section-title" style={{ margin: 0 }}>Location Lookup</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 6 }}>
               <input className="input-field mono" value={latInput} onChange={(e) => setLatInput(e.target.value)} placeholder="Lat" />
               <input className="input-field mono" value={lonInput} onChange={(e) => setLonInput(e.target.value)} placeholder="Lon" />
@@ -143,7 +148,7 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
                 className="btn btn-primary"
                 onClick={() => handlePointQuery(Number(latInput), Number(lonInput))}
               >
-                Query GIS
+                Check Location
               </button>
             </div>
             {indiaCtx ? (
@@ -159,6 +164,11 @@ export const GeospatialExplorerPage: React.FC<Props> = ({
                     ? indiaCtx.nearby_rivers.slice(0, 4).map((r) => `${r.name} (${r.distance_km} km)`).join(", ")
                     : "None in 25 km buffer"}
                 </div>
+                {liveFlood && (
+                  <div style={{ marginTop: 4, paddingTop: 6, borderTop: "1px solid var(--color-border)" }}>
+                    <strong>Live Flood Check:</strong> {liveFlood.risk_level} — River {liveFlood.river_discharge_m3s ?? "n/a"} m³/s · Rain 24h: {liveFlood.rain_24h_mm ?? "n/a"} mm
+                  </div>
+                )}
                 <div>
                   <strong>Settlements:</strong>{" "}
                   {indiaCtx.nearby_settlements.length > 0

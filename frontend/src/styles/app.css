@@ -591,6 +591,7 @@ body {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: 16px;
+  box-shadow: var(--panel-shadow);
 }
 
 .survey-grid-4 {
@@ -656,7 +657,7 @@ body {
 
 .btn-primary {
   background: var(--color-cyan);
-  color: #080D16;
+  color: var(--color-btn-primary-ink);
   border-color: var(--color-cyan);
 }
 

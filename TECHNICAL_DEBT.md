@@ -1,3 +1,5 @@
+> **Historical Snapshot (`cdb6448`, `2026-11-30`):** Preserved for audit history. For current verified status, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+
 # Technical Debt Register (Baseline `cdb6448`)
 
 1. **Untrained CV Weights Risk:** `FloodSegmentationPredictor` silently initializes random weights when `unet_flood_baseline.pt` is absent. While it sets `untrained_baseline_weights` in `quality_flags`, the UI needs a prominent uncalibrated/untrained banner and a clear distinction between `untrained`, `trained`, `evaluated`, and `human_reviewed` states.

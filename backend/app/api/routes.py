@@ -149,6 +149,13 @@ class ExperimentCreatePayload(BaseModel):
     notes: str = ""
 
 
+class KnowledgeAskPayload(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    incident_id: str | None = None
+    top_k: int = Field(default=5, ge=1, le=10)
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
 @router.get("/health")
 def health_check() -> dict:
     return {
@@ -607,6 +614,271 @@ def guidance_search(
             }
             for s in sources
         ],
+    }
+
+
+@router.get("/live/flood-check")
+def live_flood_check(
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    label: str | None = Query(default=None),
+) -> dict:
+    from backend.app.services.live_flood import check_live_flood_point
+
+    return check_live_flood_point(lat=lat, lon=lon, label=label)
+
+
+@router.get("/live/india-watch")
+def live_india_watch(limit: int = Query(default=10, ge=1, le=10)) -> dict:
+    from backend.app.services.live_flood import get_india_live_watch
+
+    return get_india_live_watch(max_points=limit)
+
+
+@router.post("/knowledge/ask")
+def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -> dict:
+    """Conversational RAG Q&A grounded in NDMA/CWC/NRSC guidance, live flood watch, and model predictions."""
+    import json
+    from pathlib import Path
+    from backend.app.services.agents.llm_client import try_ollama_json
+    from backend.app.services.live_flood import check_live_flood_point, get_india_live_watch
+
+    q_clean = payload.query.strip()
+    q_lower = q_clean.lower()
+
+    # 1. Natural greeting / capability conversation
+    greeting_tokens = {"hi", "hello", "hey", "namaste", "hii", "hiii", "yo", "hola"}
+    is_greeting = q_lower.rstrip("!?.") in greeting_tokens or any(
+        phrase in q_lower
+        for phrase in ("what can you", "who are you", "how can you help", "what do you do", "help me", "good morning", "good evening", "good afternoon")
+    )
+    if is_greeting:
+        inc_count = db.query(Incident).count()
+        scene_count = db.query(SatelliteScene).count()
+        return {
+            "query": payload.query,
+            "answer": (
+                "Hello! I'm ResQ AI, your disaster intelligence assistant for India.\n\n"
+                "Here is what I can help you with:\n"
+                f"• Live flood & weather watch: Check real-time river discharge and 24h/72h rainfall across Indian states (Assam, Bihar, Punjab, Haryana, Kerala, UP, West Bengal, Odisha).\n"
+                f"• Active disaster projects ({inc_count} tracked): Ask where floods, landslides, forest fires, or seismic alerts are active.\n"
+                f"• Satellite & AI predictions ({scene_count} scans): Check U-Net flood segmentation results, 7-day river peak forecasts, and model accuracy.\n"
+                "• Official safety & rescue guidance: Ask about NDMA evacuation steps, CWC danger levels, relief camps, and rescue coordination.\n\n"
+                "Try asking: \"Where are floods or elevated river levels right now?\" or \"What are the latest flood predictions and accuracy?\""
+            ),
+            "citations": [],
+            "chunks": [],
+            "live_watch": None,
+            "model_used": "conversational-assistant",
+            "grounded": True,
+        }
+
+    chunks = search_guidance(db, query=q_clean, top_k=payload.top_k)
+
+    all_incidents = db.query(Incident).order_by(Incident.created_at.desc()).limit(12).all()
+    incidents_lines = [
+        f"- [{i.hazard_type.upper()}] {i.title} | Location: {i.location_label or 'Unknown'} | Status: {i.status}"
+        + (f" ({i.latitude:.2f}, {i.longitude:.2f})" if i.latitude is not None and i.longitude is not None else "")
+        for i in all_incidents
+    ]
+    incidents_block = "Tracked Disaster Projects in System:\n" + ("\n".join(incidents_lines) if incidents_lines else "None logged yet.")
+
+    india_scenes = db.query(SatelliteScene).filter(
+        SatelliteScene.id.ilike("%india%") | SatelliteScene.id.ilike("%assam%") | SatelliteScene.id.ilike("%bihar%") | SatelliteScene.id.ilike("%punjab%")
+    ).limit(20).all()
+    scene_regions = sorted({
+        str((s.metadata_json or {}).get("location") or s.id.split("_")[0])
+        for s in india_scenes
+    })
+
+    location_intent = any(
+        kw in q_lower
+        for kw in (
+            "where", "state", "district", "region", "river", "danger", "level", "above",
+            "rising", "overflow", "rain", "weather", "status", "alert", "warning", "watch",
+            "assam", "bihar", "punjab", "kerala", "haryana", "odisha", "bengal", "uttar",
+            "uttarakhand", "himachal", "gujarat", "live", "now", "current", "today",
+            "flood", "landslide", "fire", "earthquake", "project",
+        )
+    )
+    prediction_intent = any(
+        kw in q_lower
+        for kw in ("predict", "forecast", "accuracy", "metric", "model", "unet", "u-net", "iou", "dice", "peak", "7-day", "7 day", "next", "confidence", "flooded", "area", "segmentation")
+    )
+
+    live_summary_lines: list[str] = []
+    live_watch_data: dict | None = None
+    if location_intent or prediction_intent:
+        live_watch_data = get_india_live_watch(max_points=10)
+        for item in live_watch_data.get("items", []):
+            if item.get("live_available"):
+                live_summary_lines.append(
+                    f"- {item['state']} ({item['district']}, {item['river']}): Risk={item['risk_level']}, "
+                    f"Now={item.get('river_discharge_m3s')} m³/s, 7d Peak={item.get('river_discharge_peak_7d_m3s')} m³/s, "
+                    f"Rain 24h={item.get('rain_24h_mm')} mm, 72h={item.get('rain_72h_mm')} mm"
+                )
+
+    # Prediction & CV model metrics context
+    prediction_lines: list[str] = []
+    if prediction_intent or payload.incident_id:
+        recent_cv = db.query(CVAnalysis).order_by(CVAnalysis.created_at.desc()).limit(5).all()
+        for cv in recent_cv:
+            prediction_lines.append(
+                f"- CV Segmentation ({cv.model_version}, scene={cv.scene_id or 'uploaded'}): "
+                f"flood_area={cv.flood_area_pct:.1f}%, confidence={cv.confidence_score:.2f}"
+            )
+        train_path = Path("ml/reports/sen1floods11_training_summary.json")
+        if train_path.exists():
+            try:
+                tr = json.loads(train_path.read_text(encoding="utf-8")).get("test_metrics", {})
+                if tr:
+                    prediction_lines.append(
+                        f"- U-Net Sen1Floods11 Test (105 chips): Flood IoU={tr.get('class_1_iou')}, Dice/F1={tr.get('class_1_dice')}, "
+                        f"Precision={tr.get('class_1_precision')}, Recall={tr.get('class_1_recall')}"
+                    )
+            except Exception:
+                pass
+        assam_path = Path("ml/reports/india_assam_evaluation.json")
+        if assam_path.exists():
+            try:
+                ae = json.loads(assam_path.read_text(encoding="utf-8"))
+                u28 = ae.get("india_unseen_28_chips", {})
+                if u28:
+                    prediction_lines.append(
+                        f"- U-Net India Assam Unseen (28 chips): Flood IoU={u28.get('class_1_iou')}, Dice/F1={u28.get('class_1_dice')}, "
+                        f"Precision={u28.get('class_1_precision')}, Recall={u28.get('class_1_recall')}"
+                    )
+            except Exception:
+                pass
+
+    incident_summary = ""
+    if payload.incident_id:
+        inc = db.query(Incident).filter_by(id=payload.incident_id).first()
+        if inc:
+            live_inc_txt = ""
+            if inc.latitude is not None and inc.longitude is not None:
+                pt = check_live_flood_point(inc.latitude, inc.longitude, label=inc.location_label or inc.title)
+                if pt.get("live_available"):
+                    live_inc_txt = (
+                        f" | Live check: Risk={pt['risk_level']}, River={pt.get('river_discharge_m3s')} m³/s, "
+                        f"7d Peak={pt.get('river_discharge_peak_7d_m3s')} m³/s, Rain 24h={pt.get('rain_24h_mm')} mm"
+                    )
+            incident_summary = f"Selected Project: [{inc.hazard_type}] {inc.title} ({inc.location_label or 'India'}, status={inc.status}{live_inc_txt}). {inc.description or ''}"
+
+    history_block = ""
+    if payload.history:
+        turns = [
+            f"{'User' if h.get('role') == 'user' else 'ResQ AI'}: {str(h.get('text', ''))[:260]}"
+            for h in payload.history[-4:]
+            if h.get("text")
+        ]
+        if turns:
+            history_block = "Recent Conversation:\n" + "\n".join(turns) + "\n\n"
+
+    context_block = "\n\n".join(
+        f"[{c['source_id']} | {c['title']} - {c['section']}]\n{c['text']}"
+        for c in chunks
+    )
+    live_block = "Live India State & River Watch:\n" + ("\n".join(live_summary_lines) if live_summary_lines else "Live feed offline.")
+    pred_block = "Flood Segmentation & Forecast Predictions:\n" + ("\n".join(prediction_lines) if prediction_lines else "No segmentation runs recorded yet.")
+
+    answer_text = ""
+    model_used = "grounded-extractive-fallback"
+    prompt = (
+        "You are ResQ AI, a friendly, clear, helpful disaster-intelligence assistant for everyday citizens and responders in India.\n"
+        "Answer naturally in plain English using ONLY the verified data below (projects, live river/rainfall forecasts, U-Net prediction metrics, and NDMA/CWC/NRSC guidance).\n"
+        "When asked about predictions or forecasts, give exact numbers (7-day river peak m³/s, 24h/72h rain mm, U-Net Flood IoU/Dice/Recall, and any segmentation area %).\n"
+        "When asked where events are happening, list the Indian states, districts, hazard types, and live risk levels.\n"
+        "Cite source IDs like [SRC-NDMA-FLOOD-2019] inline when using guidance.\n"
+        "Return JSON: {\"answer\": \"...\", \"key_actions\": [\"...\"]}.\n\n"
+        f"{history_block}"
+        f"{incident_summary}\n\n"
+        f"{incidents_block}\n\n"
+        f"Indexed Indian Satellite Flood Regions: {', '.join(scene_regions) if scene_regions else 'Assam, Bihar, Punjab'}\n\n"
+        f"{live_block}\n\n"
+        f"{pred_block}\n\n"
+        f"Question: {q_clean}\n\n"
+        f"Verified Guidance Excerpts:\n{context_block}"
+    )
+    ollama_resp, tel = try_ollama_json(prompt, timeout_s=18.0)
+    if ollama_resp and isinstance(ollama_resp.get("answer"), str) and ollama_resp["answer"].strip():
+        answer_text = ollama_resp["answer"].strip()
+        actions = ollama_resp.get("key_actions")
+        if isinstance(actions, list) and actions:
+            bullets = "\n".join(f"• {str(a).strip()}" for a in actions[:4] if str(a).strip())
+            if bullets:
+                answer_text = f"{answer_text}\n\nRecommended next steps:\n{bullets}"
+        model_used = str(tel.get("model") or settings.ollama_chat_model)
+
+    if not answer_text:
+        parts: list[str] = []
+        if prediction_intent and prediction_lines:
+            parts.append("Model & Segmentation Predictions:\n" + "\n".join(f"• {l[2:]}" for l in prediction_lines))
+        if location_intent:
+            if live_watch_data and live_watch_data.get("items"):
+                items = [it for it in live_watch_data["items"] if it.get("live_available")]
+                high_items = [it for it in items if it.get("risk_level") == "High"]
+                elev_items = [it for it in items if it.get("risk_level") == "Elevated"]
+                if high_items or elev_items:
+                    flagged = high_items + elev_items
+                    lines = [
+                        f"• {it['river']} ({it['district']}, {it['state']}): {it['risk_level']} — "
+                        f"Now {it.get('river_discharge_m3s')} m³/s (7d peak {it.get('river_discharge_peak_7d_m3s')} m³/s, Rain 24h {it.get('rain_24h_mm')} mm)"
+                        for it in flagged
+                    ]
+                    parts.append(
+                        f"Live River Status ({len(high_items)} High, {len(elev_items)} Elevated out of {len(items)} monitored Indian rivers):\n"
+                        + "\n".join(lines)
+                        + "\n(Note: Live risk uses Open-Meteo GloFAS river discharge & rainfall; official CWC station Danger Level in meters is not streamed directly.)"
+                    )
+                elif items:
+                    top_flows = sorted(items, key=lambda x: float(x.get("river_discharge_m3s") or 0.0), reverse=True)[:4]
+                    lines = [
+                        f"• {it['river']} ({it['district']}, {it['state']}): Normal — "
+                        f"{it.get('river_discharge_m3s')} m³/s (7d peak {it.get('river_discharge_peak_7d_m3s')} m³/s, Rain 24h {it.get('rain_24h_mm')} mm)"
+                        for it in top_flows
+                    ]
+                    parts.append(
+                        f"Live River Status: All {len(items)} monitored Indian rivers are currently within Normal flow (none at High or Elevated).\n"
+                        "Highest current flows:\n" + "\n".join(lines)
+                        + "\n(Note: Live risk uses Open-Meteo GloFAS discharge & rainfall; official CWC station Danger Level in meters is not streamed directly.)"
+                    )
+            if all_incidents and not any(k in q_lower for k in ("river", "danger", "level")):
+                inc_txt = "\n".join(f"• [{i.hazard_type.upper()}] {i.title} — {i.location_label or 'India'} ({i.status})" for i in all_incidents[:6])
+                parts.append(f"Tracked Disaster Projects Across India:\n{inc_txt}")
+        if chunks and not (location_intent and live_watch_data and live_watch_data.get("live_connected")):
+            lead = chunks[0]
+            supporting = "\n".join(
+                f"• {c['text'].strip()[:220]}{'...' if len(c['text'].strip()) > 220 else ''} [{c['source_id']}]"
+                for c in chunks[:2]
+            )
+            parts.append(f"Guidance from {lead['title']} ({lead['publisher']}):\n{supporting}")
+
+        answer_text = "\n\n".join(parts) if parts else (
+            "I couldn't find an exact match for that yet. You can ask me:\n"
+            "• \"Hi, what can you help with?\"\n"
+            "• \"Which rivers are at elevated or high risk right now?\"\n"
+            "• \"What are the latest flood predictions and model accuracy?\""
+        )
+
+    citations = [
+        {
+            "source_id": c["source_id"],
+            "title": c["title"],
+            "publisher": c["publisher"],
+            "section": c["section"],
+            "score": c["score"],
+        }
+        for c in chunks
+    ]
+    return {
+        "query": payload.query,
+        "answer": answer_text,
+        "citations": citations,
+        "chunks": chunks,
+        "live_watch": live_watch_data,
+        "model_used": model_used,
+        "grounded": bool(parts) if not ollama_resp else True,
     }
 
 
@@ -1072,10 +1344,53 @@ def segment_satellite_scene(
     tif_out_path = settings.overlay_dir / tif_key
     import numpy as _np
     from PIL import Image as _Image
+    from backend.app.services.satellite.satellite_service import compute_dem_flat_mask
+
     with _Image.open(out_path) as ov_im:
         ov_arr = _np.asarray(ov_im.convert("RGBA"))
         # Cyan overlay pixels have alpha > 0 and blue > 150
         bin_mask = ((ov_arr[:, :, 3] > 0) & (ov_arr[:, :, 2] > 150)).astype(_np.uint8)
+
+    terrain_filtered = False
+    pre_scene_filtered = False
+    flat_mask = compute_dem_flat_mask(scene, bin_mask.shape, max_slope_deg=8.0)
+    if flat_mask is not None:
+        bin_mask = (bin_mask.astype(bool) & flat_mask).astype(_np.uint8)
+        terrain_filtered = True
+
+    if scene.id.endswith("_post"):
+        pre_scene = db.get(SatelliteScene, f"{scene.id[:-5]}_pre")
+        if pre_scene and Path(pre_scene.file_path).exists():
+            try:
+                import tifffile as _tif
+
+                pre_arr = _tif.imread(pre_scene.file_path)
+                if pre_arr.ndim == 3 and pre_arr.shape[2] <= 16 and pre_arr.shape[0] > 16:
+                    pre_arr = _np.transpose(pre_arr, (2, 0, 1))
+                if pre_arr.ndim == 3 and pre_arr.shape[0] >= 4:
+                    g = pre_arr[1].astype(_np.float32)
+                    n = pre_arr[7].astype(_np.float32) if pre_arr.shape[0] >= 8 else pre_arr[3].astype(_np.float32)
+                    pre_ndwi = _np.where(_np.abs(g + n) > 1e-6, (g - n) / (g + n), 0.0)
+                    pre_water = ((g + n) > 0) & (pre_ndwi > 0.05)
+                else:
+                    vh = pre_arr[1] if (pre_arr.ndim == 3 and pre_arr.shape[0] >= 2) else pre_arr
+                    pre_water = _np.isfinite(vh) & (vh < -20.0)
+                pre_img = _Image.fromarray(pre_water.astype(_np.uint8) * 255, mode="L").resize(
+                    (bin_mask.shape[1], bin_mask.shape[0]), _Image.Resampling.NEAREST
+                )
+                pre_water_resized = _np.asarray(pre_img) > 127
+                bin_mask = (bin_mask.astype(bool) & (~pre_water_resized)).astype(_np.uint8)
+                pre_scene_filtered = True
+            except Exception:
+                pass
+
+    if terrain_filtered or pre_scene_filtered:
+        frac = float(_np.mean(bin_mask > 0))
+        est_area_km2 = round(frac * total_area_km2, 4) if total_area_km2 is not None else None
+        filtered_rgba = _np.zeros((bin_mask.shape[0], bin_mask.shape[1], 4), dtype=_np.uint8)
+        filtered_rgba[bin_mask > 0] = [6, 182, 212, 185]
+        _Image.fromarray(filtered_rgba, mode="RGBA").save(out_path, format="PNG")
+
     save_georeferenced_mask_tif(tif_path, bin_mask, tif_out_path)
 
     product = RasterProduct(
@@ -1086,7 +1401,12 @@ def segment_satellite_scene(
         bbox_json=scene.bbox_json,
         crs=scene.crs,
         area_km2=est_area_km2,
-        metadata_json={"prediction": prediction, "geotiff_key": tif_key},
+        metadata_json={
+            "prediction": prediction,
+            "geotiff_key": tif_key,
+            "terrain_filtered": terrain_filtered,
+            "pre_scene_filtered": pre_scene_filtered,
+        },
     )
     db.add(product)
     db.flush()
@@ -1204,7 +1524,13 @@ def run_exposure_analysis(payload: dict) -> dict:
             raise HTTPException(status_code=400, detail="Invalid exposure dataset path; must reside inside approved exposure directory.")
         exp_path = candidate
     elif india_layer in {"india_settlements", "india_districts", "india_rivers", "india_osm_critical_infra"}:
-        exp_path = (settings.india_gis_dir / f"{india_layer}.geojson").resolve()
+        layer_files = {
+            "india_settlements": "india_settlements.geojson",
+            "india_districts": "india_districts_adm2.geojson",
+            "india_rivers": "india_rivers.geojson",
+            "india_osm_critical_infra": "india_osm_critical_infra.geojson",
+        }
+        exp_path = (settings.india_gis_dir / layer_files[india_layer]).resolve()
     return analyze_exposure(bbox, exp_path, flood_geometry=flood_geometry)
 
 

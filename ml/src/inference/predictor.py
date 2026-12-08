@@ -64,27 +64,49 @@ class FloodSegmentationPredictor:
             import tifffile
 
             arr = tifffile.imread(str(image_path))
-            orig_h, orig_w = (arr.shape[1], arr.shape[2]) if (arr.ndim == 3 and arr.shape[0] <= 16) else (arr.shape[0], arr.shape[1])
+            if arr.ndim == 3 and arr.shape[2] <= 16 and arr.shape[0] > 16:
+                arr = np.transpose(arr, (2, 0, 1))
+            orig_h, orig_w = (arr.shape[1], arr.shape[2]) if arr.ndim == 3 else (arr.shape[0], arr.shape[1])
             base_rgba = None
+            bands = arr.shape[0] if arr.ndim == 3 else 1
         else:
             with Image.open(image_path) as img:
                 orig_w, orig_h = img.size
                 base_rgba = img.convert("RGBA") if not transparent_only else None
-        modality = "sar_dual_pol" if is_tiff else self.modality
-        tensor = load_image_tensor(image_path, image_size=self.image_size, modality=modality).unsqueeze(0).to(self.device)
+            arr = None
+            bands = 3
 
-        with torch.no_grad():
-            logits = self.model(tensor)
-            probs = torch.softmax(logits, dim=1)[0]
-            flood_prob = probs[1].cpu().numpy()
+        # Multispectral Sentinel-2 GeoTIFF (>=4 bands): use physical NDWI water mask instead of SAR-only U-Net
+        if is_tiff and arr is not None and bands >= 4:
+            green = arr[1].astype(np.float32)
+            nir = arr[7].astype(np.float32) if bands >= 8 else arr[3].astype(np.float32)
+            denom = green + nir
+            ndwi = np.where(np.abs(denom) > 1e-6, (green - nir) / denom, 0.0)
+            valid_mask = np.isfinite(green) & np.isfinite(nir) & (denom > 0)
+            flood_mask = valid_mask & (ndwi > 0.05)
+            prob_arr = np.clip((ndwi + 0.2) / 0.8, 0.0, 1.0)
+            flood_fraction = float(np.mean(flood_mask))
+            mean_flood_score = float(np.mean(prob_arr[flood_mask])) if np.any(flood_mask) else 0.0
+        else:
+            modality = "sar_dual_pol" if is_tiff else self.modality
+            tensor = load_image_tensor(image_path, image_size=self.image_size, modality=modality).unsqueeze(0).to(self.device)
 
-        prob_img = Image.fromarray((flood_prob * 255.0).astype(np.uint8), mode="L").resize(
-            (orig_w, orig_h), Image.Resampling.BILINEAR
-        )
-        prob_arr = np.asarray(prob_img, dtype=np.float32) / 255.0
-        flood_mask = prob_arr >= self.flood_threshold
-        flood_fraction = float(np.mean(flood_mask))
-        mean_flood_score = float(np.mean(prob_arr[flood_mask])) if np.any(flood_mask) else 0.0
+            with torch.no_grad():
+                logits = self.model(tensor)
+                probs = torch.softmax(logits, dim=1)[0]
+                flood_prob = probs[1].cpu().numpy()
+
+            prob_img = Image.fromarray((flood_prob * 255.0).astype(np.uint8), mode="L").resize(
+                (orig_w, orig_h), Image.Resampling.BILINEAR
+            )
+            prob_arr = np.asarray(prob_img, dtype=np.float32) / 255.0
+            flood_mask = prob_arr >= self.flood_threshold
+            if is_tiff and arr is not None:
+                band0 = arr[0] if (arr.ndim == 3 and arr.shape[0] <= 16) else arr
+                valid_mask = np.isfinite(band0) & (band0 > -100.0)
+                flood_mask = flood_mask & valid_mask
+            flood_fraction = float(np.mean(flood_mask))
+            mean_flood_score = float(np.mean(prob_arr[flood_mask])) if np.any(flood_mask) else 0.0
 
         # Electric Cyan (#06B6D4) translucent flood-water mask overlay (alpha=0 outside flood on GeoTIFFs)
         overlay_rgba = np.zeros((orig_h, orig_w, 4), dtype=np.uint8)

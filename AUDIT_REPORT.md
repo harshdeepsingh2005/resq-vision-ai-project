@@ -1,3 +1,5 @@
+> **Historical Snapshot (`cdb6448`, `2026-11-30`):** Preserved for audit history. For current verified status, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+
 # Repository Audit Report — ResQ-Vision AI
 
 **Audit Baseline Commit:** `cdb6448`  

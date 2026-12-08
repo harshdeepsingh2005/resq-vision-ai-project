@@ -889,12 +889,12 @@ export const GeospatialMap: React.FC<Props> = ({
                 width: "100%",
                 height: "100%",
                 display: "block",
-                background: theme === "dark" ? "#050911" : "#CBD5E1",
+                background: theme === "dark" ? "#050911" : "#D6EAEF",
                 pointerEvents: "none",
               }}
             >
               {layerVis.land && baseGeo.land.map((d, i) => (
-                <path key={`l-${i}`} d={d} fill={theme === "dark" ? "#101827" : "#F8FAFC"} stroke="none" />
+                <path key={`l-${i}`} d={d} fill={theme === "dark" ? "#101827" : "#FAF6F0"} stroke="none" />
               ))}
               {layerVis.lakes && baseGeo.lakes.map((d, i) => (
                 <path key={`lk-${i}`} d={d} fill={theme === "dark" ? "#0B253A" : "#BAE6FD"} stroke="none" />
@@ -906,7 +906,7 @@ export const GeospatialMap: React.FC<Props> = ({
                 <path key={`c-${i}`} d={d} fill="none" stroke={theme === "dark" ? "#263449" : "#94A3B8"} strokeWidth={fallbackView.px * 1.0} />
               ))}
               {layerVis.indiaStates && baseGeo.indiaStates.map((d, i) => (
-                <path key={`is-${i}`} d={d} fill={theme === "dark" ? "#142038" : "#EEF2FF"} fillOpacity={showAssamMosaic ? 0.35 : 0.85} stroke={theme === "dark" ? "#38BDF8" : "#0284C7"} strokeWidth={fallbackView.px * 1.15} strokeOpacity={0.75} />
+                <path key={`is-${i}`} d={d} fill={theme === "dark" ? "#142038" : "#FFFDF9"} fillOpacity={showAssamMosaic ? 0.35 : 0.9} stroke={theme === "dark" ? "#38BDF8" : "#0F766E"} strokeWidth={fallbackView.px * 1.15} strokeOpacity={0.75} />
               ))}
               {layerVis.indiaRivers && baseGeo.indiaRivers.map((d, i) => (
                 <path key={`ir-${i}`} d={d} fill="none" stroke={theme === "dark" ? "#0EA5E9" : "#0284C7"} strokeWidth={fallbackView.px * 1.25} strokeOpacity={0.8} />

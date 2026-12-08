@@ -67,14 +67,30 @@ def train(config_path: Path, manifest_path: Path, epochs_override: int | None = 
         base_channels=int(cfg["model"]["base_channels"]),
     ).to(device)
 
-    # Weight flood class slightly higher to counter background dominance
-    class_weights = torch.tensor([1.0, 3.0], device=device)
-    criterion = nn.CrossEntropyLoss(weight=class_weights, ignore_index=IGNORE_INDEX)
+    # Combined CrossEntropy + Soft Dice loss to boost flood-class IoU & recall
+    class_weights = torch.tensor([1.0, 2.5], device=device)
+    ce_criterion = nn.CrossEntropyLoss(weight=class_weights, ignore_index=IGNORE_INDEX)
+
+    def _criterion(logits: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
+        ce = ce_criterion(logits, masks)
+        valid = masks != IGNORE_INDEX
+        if valid.sum() == 0:
+            return ce
+        probs = torch.softmax(logits, dim=1)[:, 1]
+        target = (masks == 1).float()
+        v = valid.float()
+        inter = (probs * target * v).sum()
+        denom = ((probs + target) * v).sum() + 1e-6
+        dice_loss = 1.0 - (2.0 * inter + 1e-6) / denom
+        return 0.6 * ce + 0.4 * dice_loss
+
+    criterion = _criterion
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=float(cfg["training"]["learning_rate"]),
         weight_decay=float(cfg["training"]["weight_decay"]),
     )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1))
 
     best_val_iou = -1.0
     checkpoint_path = Path(cfg["training"]["checkpoint_path"])
@@ -92,6 +108,7 @@ def train(config_path: Path, manifest_path: Path, epochs_override: int | None = 
             loss.backward()
             optimizer.step()
             running_loss += float(loss.item())
+        scheduler.step()
 
         model.eval()
         all_logits, all_masks = [], []

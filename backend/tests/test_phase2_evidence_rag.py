@@ -127,3 +127,11 @@ def test_india_corpus_retrieval_eval_and_pypdf(isolated_phase2_db, tmp_path: Pat
         r = client.post("/api/v1/guidance/evaluate", json={"queries": benchmark, "top_k": 3})
         assert r.status_code == 200
         assert r.json()["recall_at_3"] == 1.0
+
+        r_hi = client.post("/api/v1/knowledge/ask", json={"query": "hi"})
+        assert r_hi.status_code == 200
+        assert "ResQ AI" in r_hi.json()["answer"]
+
+        r_pred = client.post("/api/v1/knowledge/ask", json={"query": "What is the U-Net flood model accuracy?"})
+        assert r_pred.status_code == 200
+        assert r_pred.json()["grounded"] is True

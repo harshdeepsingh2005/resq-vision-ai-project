@@ -1,63 +1,63 @@
 {
   "region": "Assam, India (Brahmaputra Basin, 2016-08-12)",
   "checkpoint_path": "ml/checkpoints/unet_flood_baseline.pt",
-  "weights_digest": "284e0a212a79e215",
-  "device": "cpu",
-  "mps_available": false,
+  "weights_digest": "4e6a509f7517d458",
+  "device": "mps",
+  "mps_available": true,
   "image_size": 256,
   "disclosure": "The baseline checkpoint was trained on Sen1Floods11 canonical flood_train_data.csv (which contains 40 India chips). Accordingly, both all 68 local Assam chips and the strictly unseen 28 Assam val/test chips are reported separately.",
   "india_all_68_chips": {
     "sample_count": 68,
-    "duration_ms": 30109,
-    "class_0_iou": 0.9258,
-    "class_0_dice": 0.9615,
-    "class_0_precision": 0.9478,
-    "class_0_recall": 0.9756,
-    "class_0_f1": 0.9615,
-    "class_1_iou": 0.529,
-    "class_1_dice": 0.6919,
-    "class_1_precision": 0.7823,
-    "class_1_recall": 0.6203,
-    "class_1_f1": 0.6919,
+    "duration_ms": 4164,
+    "class_0_iou": 0.9262,
+    "class_0_dice": 0.9617,
+    "class_0_precision": 0.9566,
+    "class_0_recall": 0.9668,
+    "class_0_f1": 0.9617,
+    "class_1_iou": 0.5589,
+    "class_1_dice": 0.7171,
+    "class_1_precision": 0.7463,
+    "class_1_recall": 0.69,
+    "class_1_f1": 0.7171,
     "confusion_matrix": [
       [
-        3200328,
-        80137
+        3171578,
+        108887
       ],
       [
-        176287,
-        287967
+        143913,
+        320341
       ]
     ],
-    "mean_iou": 0.7274,
-    "mean_dice": 0.8267,
-    "mean_f1": 0.8267
+    "mean_iou": 0.7425,
+    "mean_dice": 0.8394,
+    "mean_f1": 0.8394
   },
   "india_unseen_28_chips": {
     "sample_count": 28,
-    "duration_ms": 11403,
-    "class_0_iou": 0.9209,
-    "class_0_dice": 0.9588,
-    "class_0_precision": 0.9526,
-    "class_0_recall": 0.9651,
-    "class_0_f1": 0.9588,
-    "class_1_iou": 0.6792,
-    "class_1_dice": 0.809,
-    "class_1_precision": 0.8343,
-    "class_1_recall": 0.7852,
-    "class_1_f1": 0.809,
+    "duration_ms": 1334,
+    "class_0_iou": 0.9226,
+    "class_0_dice": 0.9598,
+    "class_0_precision": 0.9604,
+    "class_0_recall": 0.9591,
+    "class_0_f1": 0.9598,
+    "class_1_iou": 0.6957,
+    "class_1_dice": 0.8206,
+    "class_1_precision": 0.8183,
+    "class_1_recall": 0.8229,
+    "class_1_f1": 0.8206,
     "confusion_matrix": [
       [
-        1219064,
-        44038
+        1211499,
+        51603
       ],
       [
-        60651,
-        221685
+        50007,
+        232329
       ]
     ],
-    "mean_iou": 0.8001,
-    "mean_dice": 0.8839,
-    "mean_f1": 0.8839
+    "mean_iou": 0.8092,
+    "mean_dice": 0.8902,
+    "mean_f1": 0.8902
   }
 }

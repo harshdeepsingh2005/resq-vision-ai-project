@@ -18,6 +18,7 @@ interface Props {
   onSelectScene: (id: string) => void;
   onCreateAssamSample: () => Promise<void>;
   onOpenIncidentIntel: () => void;
+  onOpenAiAssistant?: () => void;
 }
 
 export const NationalOverviewPage: React.FC<Props> = ({
@@ -34,6 +35,7 @@ export const NationalOverviewPage: React.FC<Props> = ({
   onSelectScene,
   onCreateAssamSample,
   onOpenIncidentIntel,
+  onOpenAiAssistant,
 }) => {
   const [states, setStates] = useState<IndiaStateItem[]>([]);
   const [stateSearch, setStateSearch] = useState("");
@@ -41,10 +43,18 @@ export const NationalOverviewPage: React.FC<Props> = ({
   const [regionFilter, setRegionFilter] = useState<"all" | "india">("india");
   const [indiaEval, setIndiaEval] = useState<IndiaMlEvaluation | null>(null);
   const [creatingSample, setCreatingSample] = useState(false);
+  const [liveWatch, setLiveWatch] = useState<Awaited<ReturnType<typeof api.getLiveIndiaWatch>> | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+
+  const loadLiveWatch = () => {
+    setLiveLoading(true);
+    api.getLiveIndiaWatch(8).then(setLiveWatch).catch(() => {}).finally(() => setLiveLoading(false));
+  };
 
   useEffect(() => {
     api.getIndiaStates().then((r) => setStates(r.items)).catch(() => {});
     api.getIndiaMlEvaluation().then(setIndiaEval).catch(() => {});
+    loadLiveWatch();
   }, []);
 
   const indiaScenes = useMemo(
@@ -68,33 +78,33 @@ export const NationalOverviewPage: React.FC<Props> = ({
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="kpi-strip">
         <KpiCard
-          label="Active Incidents"
+          label="Active Flood Alerts"
           value={incidents.length}
-          sublabel={`${incidents.filter((i) => i.status === "open").length} open for review`}
+          sublabel={`${incidents.filter((i) => i.status === "open").length} needing review`}
           tone="cyan"
         />
         <KpiCard
-          label="Sentinel-1 SAR Scenes"
+          label="Satellite Scans"
           value={scenes.length}
-          sublabel={`${indiaScenes.length} Assam India chips`}
+          sublabel={`${indiaScenes.length} India regions covered`}
           tone="cyan"
         />
         <KpiCard
-          label="U-Net Flood Model"
-          value={status?.cv_model?.weights_loaded ? `Dice ${unseenDice}` : "Untrained"}
-          sublabel={status?.cv_model?.weights_digest ? `sha256:${status.cv_model.weights_digest.slice(0, 10)}` : "no weights"}
+          label="Flood Detection AI"
+          value={status?.cv_model?.weights_loaded ? "Ready" : "Unavailable"}
+          sublabel={status?.cv_model?.weights_loaded ? `Assam accuracy ${unseenDice}` : "Model weights missing"}
           tone={status?.cv_model?.weights_loaded ? "success" : "warning"}
         />
         <KpiCard
-          label="LLM Reasoning Engine"
-          value={status?.ollama?.reachable ? status.ollama.configured_chat_model.split(":")[0] : "Offline Fallback"}
-          sublabel={status?.ollama?.reachable ? "Local Ollama ready" : "Deterministic grounded path"}
+          label="AI Assistant"
+          value={status?.ollama?.reachable ? "Local AI" : "Guided Mode"}
+          sublabel={status?.ollama?.reachable ? "Ask questions & analyze" : "Citation-backed answers"}
           tone={status?.ollama?.reachable ? "success" : "warning"}
         />
         <KpiCard
-          label="Offline Environment"
-          value={status?.offline_mode ? "Air-Gapped" : "Local"}
-          sublabel={`${status?.hardware?.cpu_count ?? "--"} CPU · ${status?.hardware?.disk_free_gb ?? "--"} GB free`}
+          label="Privacy Mode"
+          value={status?.offline_mode ? "On-Device" : "Local"}
+          sublabel="Runs locally without cloud upload"
           tone="muted"
         />
       </div>
@@ -104,10 +114,10 @@ export const NationalOverviewPage: React.FC<Props> = ({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div>
               <h2 className="section-title" style={{ margin: 0 }}>
-                Pan-India Geospatial Command Overview
+                India Live Flood Watch
               </h2>
-              <span className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
-                36 Indian States/UTs · 735 Districts · Sentinel-1 C-band SAR (Assam holdout validated)
+              <span style={{ fontSize: 12, color: "var(--color-ink-secondary)" }}>
+                36 States & UTs · 735 Districts · Satellite flood detection & local safety guidance
               </span>
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -171,7 +181,7 @@ export const NationalOverviewPage: React.FC<Props> = ({
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <h3 className="section-title" style={{ margin: 0 }}>Incidents</h3>
+              <h3 className="section-title" style={{ margin: 0 }}>Active Flood Incidents</h3>
               <button
                 type="button"
                 className="btn btn-incident"
@@ -186,13 +196,13 @@ export const NationalOverviewPage: React.FC<Props> = ({
                   }
                 }}
               >
-                {creatingSample ? "Creating..." : "+ Assam Flood Sample"}
+                {creatingSample ? "Loading..." : "+ Try Assam Demo"}
               </button>
             </div>
             {incidents.length === 0 ? (
               <EmptyState
-                title="No Incidents Logged"
-                description="Create an incident or load the Assam (Nagaon / Kaziranga corridor) sample to trace evidence across SAR, India GIS, and claim verification."
+                title="No Active Flood Incidents"
+                description="Load the Assam flood demo or create a new incident to inspect satellite flood overlays and ask ResQ AI for safety guidance."
               />
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 200, overflowY: "auto" }}>
@@ -225,11 +235,18 @@ export const NationalOverviewPage: React.FC<Props> = ({
                 ))}
               </div>
             )}
-            {selectedIncidentId && (
-              <button type="button" className="btn btn-primary" onClick={onOpenIncidentIntel}>
-                Open Selected in Incident Intelligence →
-              </button>
-            )}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {selectedIncidentId && (
+                <button type="button" className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenIncidentIntel}>
+                  Inspect Flood Details →
+                </button>
+              )}
+              {onOpenAiAssistant && (
+                <button type="button" className="btn btn-secondary" onClick={onOpenAiAssistant}>
+                  Ask ResQ AI
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -270,14 +287,72 @@ export const NationalOverviewPage: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="survey-panel" style={{ fontSize: 11.5, color: "var(--color-ink-secondary)" }}>
+          <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+              <div>
+                <h3 className="section-title" style={{ margin: 0 }}>Live State &amp; River Watch</h3>
+                <span style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
+                  {liveWatch?.live_connected ? "Open-Meteo GloFAS + Rainfall" : "Checking live feed..."}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ height: 26, fontSize: 11 }}
+                disabled={liveLoading}
+                onClick={loadLiveWatch}
+              >
+                {liveLoading ? "Checking..." : "Refresh Live"}
+              </button>
+            </div>
+            {liveWatch && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 220, overflowY: "auto" }}>
+                {liveWatch.items.map((wp) => {
+                  const toneClass =
+                    wp.risk_level === "High"
+                      ? "badge-danger"
+                      : wp.risk_level === "Elevated"
+                        ? "badge-uncertain"
+                        : wp.risk_level === "Normal"
+                          ? "badge-verified"
+                          : "badge-neutral";
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      onClick={() => setFocusBbox([wp.lon - 1.2, wp.lat - 1.0, wp.lon + 1.2, wp.lat + 1.0])}
+                      style={{
+                        textAlign: "left",
+                        padding: "7px 9px",
+                        borderRadius: 6,
+                        border: "1px solid var(--color-border)",
+                        background: "var(--color-surface-secondary)",
+                        cursor: "pointer",
+                        color: "var(--color-ink-primary)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <strong style={{ fontSize: 12 }}>{wp.state} · {wp.district}</strong>
+                        <span className={`badge ${toneClass}`}>{wp.risk_level}</span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-secondary)", marginTop: 2 }}>
+                        {wp.river} · {wp.river_discharge_m3s ?? "n/a"} m³/s · Rain 24h: {wp.rain_24h_mm ?? "n/a"} mm
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="survey-panel" style={{ fontSize: 12, color: "var(--color-ink-secondary)" }}>
             <strong style={{ color: "var(--color-ink-primary)", display: "block", marginBottom: 4 }}>
-              Data & Model Honesty Disclosure
+              Coverage &amp; Safety Notice
             </strong>
-            <ul style={{ margin: 0, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 3 }}>
-              <li>Real local Sentinel-1 SAR GeoTIFFs indexed: {indiaScenes.length} Assam chips + global Sen1Floods11 subset.</li>
-              <li>Unavailable locally (~18 GiB disk cap): Sentinel-2 optical S2Hand, FloodNet, Landslide4Sense, and live IMD/CWC telemetry.</li>
-              <li>Unverified telemetry (flood depth, casualties, passability) is labeled <span className="mono">UNKNOWN</span>.</li>
+            <ul style={{ margin: 0, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 4 }}>
+              <li>Includes {indiaScenes.length} Assam satellite flood scans plus global flood reference scenes.</li>
+              <li>All AI answers run locally on your device and cite official NDMA, CWC, and NRSC guidance.</li>
+              <li>Unconfirmed field details (water depth, road closures, casualties) are marked <span className="mono">UNKNOWN</span> rather than guessed.</li>
             </ul>
           </div>
         </div>

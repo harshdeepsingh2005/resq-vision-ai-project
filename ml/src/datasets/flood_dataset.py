@@ -198,14 +198,20 @@ class FloodSegmentationDataset(Dataset):
         self.samples = list(samples)
         self.image_size = image_size
         self.augment = augment
+        self._cache: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def __len__(self) -> int:
         return len(self.samples)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
-        sample = self.samples[idx]
-        image_t = load_image_tensor(sample.image_path, image_size=self.image_size, modality=sample.modality)
-        mask_t = load_mask_tensor(sample.mask_path, image_size=self.image_size)
+        cached = self._cache.get(idx)
+        if cached is None:
+            sample = self.samples[idx]
+            image_t = load_image_tensor(sample.image_path, image_size=self.image_size, modality=sample.modality)
+            mask_t = load_mask_tensor(sample.mask_path, image_size=self.image_size)
+            cached = (image_t, mask_t)
+            self._cache[idx] = cached
+        image_t, mask_t = cached[0].clone(), cached[1].clone()
 
         if self.augment and torch.rand(1).item() > 0.5:
             image_t = torch.flip(image_t, dims=[2])

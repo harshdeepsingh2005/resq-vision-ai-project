@@ -378,7 +378,7 @@ export const IncidentIntelligencePage: React.FC<Props> = ({
                 <p style={{ margin: 0, color: "var(--color-ink-secondary)", fontSize: 11.5 }}>{selectedIncident.description}</p>
                 {indiaCtx && (
                   <div style={{ marginTop: 4, padding: 8, borderRadius: 6, background: "var(--color-surface-secondary)", border: "1px solid var(--color-border)", fontSize: 11 }}>
-                    <strong className="mono" style={{ fontSize: 10.5, color: "var(--color-cyan-bright)" }}>INDIA GIS CONTEXT ({indiaCtx.metric_crs || "EPSG:7755"})</strong>
+                    <strong style={{ fontSize: 11, color: "var(--color-cyan-bright)" }}>LOCAL GEOGRAPHY &amp; RIVERS</strong>
                     <div>States: {indiaCtx.states.join(", ") || "Outside ADM1"}</div>
                     <div>Districts: {indiaCtx.districts.join(", ") || "None intersecting"}</div>
                     <div>
@@ -394,7 +394,7 @@ export const IncidentIntelligencePage: React.FC<Props> = ({
           </div>
 
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <h3 className="section-title" style={{ margin: 0 }}>Satellite & Imagery Analysis</h3>
+            <h3 className="section-title" style={{ margin: 0 }}>Satellite &amp; Flood Detection</h3>
             <label className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>Sentinel-1 Scene</label>
             <select
               className="input-field mono"
@@ -492,7 +492,7 @@ export const IncidentIntelligencePage: React.FC<Props> = ({
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
               <div>
-                <h2 className="section-title" style={{ margin: 0 }}>Evidence Map Workspace</h2>
+                <h2 className="section-title" style={{ margin: 0 }}>Flood Map &amp; Overlay</h2>
                 <span className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>
                   Sentinel-1 SAR footprints, U-Net flood raster overlays & Indian administrative districts
                 </span>
@@ -519,7 +519,7 @@ export const IncidentIntelligencePage: React.FC<Props> = ({
 
           <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-              <h3 className="section-title" style={{ margin: 0 }}>Before / After Temporal SAR Comparison</h3>
+              <h3 className="section-title" style={{ margin: 0 }}>Before &amp; After Flood Comparison</h3>
               <label style={{ fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 5 }}>
                 <input type="checkbox" checked={autoResample} onChange={(e) => setAutoResample(e.target.checked)} />
                 Auto-resample if grid differs
@@ -708,7 +708,7 @@ export const IncidentIntelligencePage: React.FC<Props> = ({
                       await onRefreshIncident();
                     }}
                   >
-                    Generate Epistemic Report
+                    Generate Situation Report
                   </button>
                   {reportCreatedUrl && (
                     <a className="mono" style={{ fontSize: 11, color: "var(--color-cyan-bright)" }} href={reportCreatedUrl} target="_blank" rel="noreferrer">

@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from backend.app.api.routes import router as api_router
 from backend.app.core.config import settings
 from backend.app.db.session import Base, SessionLocal, engine
-from backend.app.models.entities import Dataset, TrainingRun
+from backend.app.models.entities import Dataset, Incident, TrainingRun, User
 from backend.app.services.rag.knowledge_service import sync_knowledge_corpus
 from backend.app.services.satellite.satellite_service import (
     import_external_india_scenes,
@@ -118,6 +118,101 @@ def _seed_dataset_catalogue(db) -> None:
     db.commit()
 
 
+def _seed_sample_projects(db) -> None:
+    """Idempotently seed representative Indian flood, landslide, fire, and earthquake projects."""
+    sample_projects = [
+        {
+            "title": "Assam Brahmaputra Corridor Floods (Nagaon)",
+            "hazard_type": "flood",
+            "description": "Sentinel-1 C-band SAR monitoring over Nagaon & Kaziranga floodplains paired with NDMA/CWC guidance.",
+            "location_label": "Nagaon, Assam, India",
+            "latitude": 26.55,
+            "longitude": 93.20,
+        },
+        {
+            "title": "Bihar Kosi River Embankment Flood Watch (Supaul)",
+            "hazard_type": "flood",
+            "description": "Monsoon inundation and embankment breach watch along the Kosi basin in northern Bihar.",
+            "location_label": "Supaul, Bihar, India",
+            "latitude": 26.12,
+            "longitude": 86.60,
+        },
+        {
+            "title": "Punjab Sutlej Monsoon Flood Assessment (Firozpur)",
+            "hazard_type": "flood",
+            "description": "Sutlej river corridor flood extent tracking and agricultural drainage impact assessment.",
+            "location_label": "Firozpur, Punjab, India",
+            "latitude": 30.93,
+            "longitude": 74.61,
+        },
+        {
+            "title": "Kerala Kuttanad Backwater Floods (Alappuzha)",
+            "hazard_type": "flood",
+            "description": "Low-lying Pamba basin and Kuttanad backwater monsoon waterlogging monitoring.",
+            "location_label": "Alappuzha, Kerala, India",
+            "latitude": 9.45,
+            "longitude": 76.43,
+        },
+        {
+            "title": "Uttarakhand Chamoli Slope & Landslide Watch",
+            "hazard_type": "landslide",
+            "description": "High-gradient Himalayan slope stability and road corridor hazard monitoring near Joshimath.",
+            "location_label": "Chamoli, Uttarakhand, India",
+            "latitude": 30.55,
+            "longitude": 79.56,
+        },
+        {
+            "title": "Himachal Beas Valley Flash Flood & Landslide",
+            "hazard_type": "landslide",
+            "description": "Monsoon cloudburst, debris flow, and highway disruption assessment in Kullu-Mandi corridor.",
+            "location_label": "Kullu, Himachal Pradesh, India",
+            "latitude": 31.96,
+            "longitude": 77.11,
+        },
+        {
+            "title": "Odisha Similipal Forest Fire Watch",
+            "hazard_type": "fire",
+            "description": "Dry-season forest canopy thermal anomaly and buffer-zone fire response tracking.",
+            "location_label": "Mayurbhanj, Odisha, India",
+            "latitude": 21.85,
+            "longitude": 86.35,
+        },
+        {
+            "title": "Gujarat Kachchh Seismic Monitoring Corridor",
+            "hazard_type": "earthquake",
+            "description": "Critical infrastructure and shelter readiness assessment across the Kachchh seismic zone.",
+            "location_label": "Bhuj, Gujarat, India",
+            "latitude": 23.25,
+            "longitude": 69.67,
+        },
+    ]
+
+    user = db.query(User).filter(User.email == "analyst@resqvision.local").first()
+    if user is None:
+        user = User(email="analyst@resqvision.local", display_name="ResQ India Analyst", role="analyst")
+        db.add(user)
+        db.flush()
+
+    existing_titles = {row[0] for row in db.query(Incident.title).all()}
+    for item in sample_projects:
+        if item["title"] in existing_titles:
+            continue
+        db.add(
+            Incident(
+                title=item["title"],
+                hazard_type=item["hazard_type"],
+                description=item["description"],
+                location_label=item["location_label"],
+                latitude=item["latitude"],
+                longitude=item["longitude"],
+                location_verification_status="georeferenced",
+                status="open",
+                created_by=user.id,
+            )
+        )
+    db.commit()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.ensure_runtime_dirs()
@@ -125,6 +220,7 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         sync_knowledge_corpus(db)
         _seed_dataset_catalogue(db)
+        _seed_sample_projects(db)
         import_sen1floods11_scenes(db, max_scenes=80)
         import_external_india_scenes(db)
     yield

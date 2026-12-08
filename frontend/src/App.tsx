@@ -29,20 +29,20 @@ type NavModule =
   | "reports_audit";
 
 const NAV_ITEMS: Array<{ id: NavModule; label: string; group: string; icon: React.ReactNode }> = [
-  { id: "overview", label: "National Overview", group: "Command Centre", icon: <IconCommand /> },
-  { id: "incident_intel", label: "Incident Intelligence", group: "Command Centre", icon: <IconIncident /> },
-  { id: "geospatial", label: "Geospatial Explorer", group: "Spatial & SAR", icon: <IconGlobe /> },
-  { id: "ai_investigation", label: "AI Investigation", group: "Research Lab", icon: <IconCpu /> },
-  { id: "research", label: "Research Laboratory", group: "Research Lab", icon: <IconFlask /> },
-  { id: "reports_audit", label: "Reports & Audit", group: "Governance", icon: <IconFileText /> },
+  { id: "overview", label: "Flood Watch", group: "Workspace", icon: <IconCommand /> },
+  { id: "ai_investigation", label: "Ask ResQ AI", group: "Workspace", icon: <IconCpu /> },
+  { id: "incident_intel", label: "Flood Incidents", group: "Workspace", icon: <IconIncident /> },
+  { id: "geospatial", label: "Live Map", group: "Workspace", icon: <IconGlobe /> },
+  { id: "reports_audit", label: "Reports", group: "Reports & System", icon: <IconFileText /> },
+  { id: "research", label: "Model Benchmarks", group: "Reports & System", icon: <IconFlask /> },
 ];
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
-      return (localStorage.getItem("resq_theme") as "dark" | "light") || "dark";
+      return (localStorage.getItem("resq_theme_v2") as "dark" | "light") || "light";
     } catch {
-      return "dark";
+      return "light";
     }
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -60,7 +60,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     try {
-      localStorage.setItem("resq_theme", theme);
+      localStorage.setItem("resq_theme_v2", theme);
     } catch {
       // ignore
     }
@@ -176,7 +176,7 @@ export const App: React.FC = () => {
                 <span className="brand-dot" />
                 RESQ INDIA
               </h1>
-              <p className="rail-brand-sub">Disaster Intelligence</p>
+              <p className="rail-brand-sub">Flood Intelligence AI</p>
             </div>
           )}
           <button
@@ -190,7 +190,7 @@ export const App: React.FC = () => {
         </div>
 
         <nav className="rail-nav">
-          {["Command Centre", "Spatial & SAR", "Research Lab", "Governance"].map((grp) => (
+          {["Workspace", "Reports & System"].map((grp) => (
             <React.Fragment key={grp}>
               {!sidebarCollapsed && <div className="rail-section-label">{grp}</div>}
               {NAV_ITEMS.filter((it) => it.group === grp).map((item) => (
@@ -211,9 +211,9 @@ export const App: React.FC = () => {
 
         {!sidebarCollapsed && (
           <div className="rail-footer">
-            <span>Engine: {status?.database ?? "checking"}</span>
-            <span>Scenes: {scenes.length} indexed</span>
-            <span>U-Net: {status?.cv_model?.weights_loaded ? "Assam calibrated" : "missing weights"}</span>
+            <span>Status: {status?.database ? "Connected" : "Checking"}</span>
+            <span>Satellite Scans: {scenes.length}</span>
+            <span>Flood AI: {status?.cv_model?.weights_loaded ? "Ready" : "Unavailable"}</span>
           </div>
         )}
       </aside>
@@ -228,17 +228,17 @@ export const App: React.FC = () => {
 
           <div className="advisory-pill">
             <IconShield />
-            <span>Decision-Support Prototype — Advisory Only — Human Review Required</span>
+            <span>AI Advisory · Verify critical actions with local authorities</span>
           </div>
 
           <div className="header-right" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className="badge badge-neutral" title="Local offline inference runtime">
+            <span className="badge badge-neutral" title="Local AI assistant status">
               <StatusDot tone={status?.ollama?.reachable ? "success" : "warning"} />
-              {status?.ollama?.reachable ? "Ollama Local" : "Deterministic"}
+              {status?.ollama?.reachable ? "Local AI Ready" : "Guided Mode"}
             </span>
             <span className="badge badge-neutral">
               <StatusDot tone={status?.offline_mode ? "cyan" : "muted"} />
-              {status?.offline_mode ? "Offline Mode" : "Localhost"}
+              {status?.offline_mode ? "Private · On-Device" : "Localhost"}
             </span>
             <button
               type="button"
@@ -262,7 +262,7 @@ export const App: React.FC = () => {
           )}
 
           {loading ? (
-            <div className="survey-panel">Loading ResQ India Geospatial Intelligence Workstation...</div>
+            <div className="survey-panel">Loading ResQ India Flood Intelligence...</div>
           ) : (
             <>
               {nav === "overview" && (
@@ -280,6 +280,7 @@ export const App: React.FC = () => {
                   onSelectScene={(id) => setSelectedSceneId(id)}
                   onCreateAssamSample={handleCreateAssamSample}
                   onOpenIncidentIntel={() => setNav("incident_intel")}
+                  onOpenAiAssistant={() => setNav("ai_investigation")}
                 />
               )}
 

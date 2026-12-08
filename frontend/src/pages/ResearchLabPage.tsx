@@ -34,6 +34,7 @@ export const ResearchLabPage: React.FC<Props> = ({
   const [verifyMap, setVerifyMap] = useState<Record<string, { valid: boolean; total_samples?: number; errors: string[] }>>({});
   const [ragMetrics, setRagMetrics] = useState<{ query_count: number; recall_at_1: number; recall_at_3: number; mrr: number } | null>(null);
   const [checkpointInfo, setCheckpointInfo] = useState<Awaited<ReturnType<typeof api.verifyCheckpoint>> | null>(null);
+  const [benchSummary, setBenchSummary] = useState<Awaited<ReturnType<typeof api.getBenchmarkSummary>> | null>(null);
   const [busyArms, setBusyArms] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -42,6 +43,7 @@ export const ResearchLabPage: React.FC<Props> = ({
     api.getIndiaMlEvaluation().then(setIndiaEval).catch(() => {});
     api.listDatasets().then((r) => setDatasets(r.items)).catch(() => {});
     api.verifyCheckpoint().then(setCheckpointInfo).catch(() => {});
+    api.getBenchmarkSummary().then(setBenchSummary).catch(() => {});
   };
 
   useEffect(() => {
@@ -119,8 +121,8 @@ export const ResearchLabPage: React.FC<Props> = ({
 
         {runs.length === 0 ? (
           <EmptyState
-            title="No Research Runs Recorded"
-            description="Click 'Run Arm A / B / C Comparison' above to benchmark Standalone, RAG, and Verified Multi-Agent pipelines."
+            title="No Interactive Runs Recorded"
+            description="Click 'Run Arm A / B / C Comparison' above to benchmark Standalone, RAG, and Verified Multi-Agent pipelines on the active incident."
           />
         ) : (
           <div style={{ overflowX: "auto" }}>
@@ -155,6 +157,48 @@ export const ResearchLabPage: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Persisted 10-Case India Benchmark & Ablation Table */}
+      {benchSummary?.available && benchSummary.arm_and_ablation_summary && (
+        <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+            <h3 className="section-title" style={{ margin: 0 }}>
+              Persisted Benchmark Suite (10 Indian Flood Cases · Seed {String(benchSummary.experiment_metadata?.random_seed ?? 42)})
+            </h3>
+            <span className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>
+              {String(benchSummary.experiment_metadata?.workflow_version ?? "")} · git:{String(benchSummary.experiment_metadata?.git_sha ?? "")}
+            </span>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table className="survey-table">
+              <thead>
+                <tr>
+                  <th>Configuration</th>
+                  <th>Cases</th>
+                  <th>Avg Claims</th>
+                  <th>Verified Rate</th>
+                  <th>Spatial Consistency</th>
+                  <th>Conflict Prec / Rec</th>
+                  <th>Avg Latency</th>
+                </tr>
+              </thead>
+              <tbody>
+                {benchSummary.arm_and_ablation_summary.map((row) => (
+                  <tr key={row.config_id}>
+                    <td className="mono">{row.config_id}</td>
+                    <td className="mono">{row.cases_evaluated}</td>
+                    <td className="mono">{row.avg_claims_per_case}</td>
+                    <td className="mono">{row.verified_claim_rate.toFixed(3)}</td>
+                    <td className="mono">{row.spatial_consistency_rate.toFixed(3)}</td>
+                    <td className="mono">{row.contradiction_precision.toFixed(2)} / {row.contradiction_recall.toFixed(2)}</td>
+                    <td className="mono">{row.avg_latency_ms} ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Assam India SAR U-Net Evaluation & Dataset Audit */}
       <div className="split-pane" style={{ gridTemplateColumns: "1fr 1fr", gap: 14, alignItems: "start" }}>

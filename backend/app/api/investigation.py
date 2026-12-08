@@ -171,3 +171,15 @@ def list_research_runs(limit: int = 50, db: Session = Depends(get_db)) -> dict:
         ],
         "total": len(rows),
     }
+
+
+@investigation_router.get("/research/benchmark-summary")
+def get_persisted_benchmark_summary() -> dict:
+    import json
+    from pathlib import Path
+
+    summary_path = Path("experiments/results/benchmark_summary.json")
+    if not summary_path.exists():
+        return {"available": False}
+    payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    return {"available": True, **payload}

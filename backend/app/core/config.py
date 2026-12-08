@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     model_provider: str = "ollama"
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_chat_model: str = "qwen2.5-coder:7b-instruct-q4_K_M"
+    ollama_chat_model: str = "gemma3:4b"
     ollama_embed_model: str = "nomic-embed-text"
     allow_remote_inference: bool = False
     allow_auto_model_pull: bool = False

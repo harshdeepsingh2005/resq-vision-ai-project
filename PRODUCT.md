@@ -8,12 +8,12 @@ web
 
 ## Stack
 
-- **Frontend:** React + TypeScript (Vite), Leaflet for local map and raster/mask overlays
-- **Backend API:** FastAPI (`/api/v1`) with background job execution
-- **Database:** PostgreSQL (SQLite acceptable for initial local spike) with Alembic migrations
-- **Computer Vision:** Local PyTorch / torchvision or ONNX Runtime (compact U-Net flood-extent semantic segmentation baseline)
-- **LLM, RAG & Agents:** LangGraph explicit state graph, local Ollama (`127.0.0.1:11434`) for 3B–4B quantised instruct and embedding models, local FAISS or Chroma vector store
-- **Geospatial:** GeoPandas, Rasterio, Shapely, PyProj with local GeoJSON/GeoPackage/raster assets
+- **Frontend:** React + TypeScript (Vite), Tailwind CSS, MapLibre GL JS + Deck.gl (with WebGL-less 2D SVG/HTML fallback)
+- **Backend API:** FastAPI (`/api/v1`)
+- **Database:** SQLite (default local) and PostgreSQL 18 + `pgvector` with Alembic migrations
+- **Computer Vision:** Local PyTorch U-Net (`unet_flood_baseline.pt`) for flood-extent semantic segmentation
+- **LLM, RAG & Agents:** Typed 5-agent sequential pipeline (`evidence_extraction` → `geospatial_context` → `impact_assessment` → `evidence_verification` → `report_synthesis`), local Ollama (`127.0.0.1:11434`, `gemma3:4b`, `nomic-embed-text`) with deterministic fallback, and `pgvector` + TF-IDF hybrid RAG
+- **Geospatial:** Rasterio, Shapely, GeoPandas, `EPSG:7755` metric projections with local GeoJSON/GeoTIFF assets
 
 ## Users
 

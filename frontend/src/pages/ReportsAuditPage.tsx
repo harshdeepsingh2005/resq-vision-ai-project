@@ -22,11 +22,11 @@ export const ReportsAuditPage: React.FC<Props> = ({ status, incidentDetail, onRe
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="split-pane" style={{ gridTemplateColumns: "1.4fr 1fr", gap: 14, alignItems: "start" }}>
         <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <h2 className="section-title" style={{ margin: 0 }}>Epistemic Incident Reports ({reports.length})</h2>
+          <h2 className="section-title" style={{ margin: 0 }}>Flood Situation Reports ({reports.length})</h2>
           {reports.length === 0 ? (
             <EmptyState
-              title="No Generated Reports for Selected Incident"
-              description="Open Incident Intelligence -> Review & Report tab and click 'Generate Epistemic Report' after reviewing claims."
+              title="No Reports Generated Yet"
+              description="Open Flood Incidents -> Review & Report tab and click 'Generate Situation Report' after reviewing the AI findings."
             />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -77,7 +77,7 @@ export const ReportsAuditPage: React.FC<Props> = ({ status, incidentDetail, onRe
         </div>
 
         <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <h3 className="section-title" style={{ margin: 0 }}>Runtime & Compliance Diagnostics</h3>
+          <h3 className="section-title" style={{ margin: 0 }}>System Health &amp; Safety Status</h3>
           <KeyValueRow label="Database Engine" value={status?.database ?? "unknown"} />
           <KeyValueRow label="Offline Mode" value={String(status?.offline_mode ?? true)} />
           <KeyValueRow label="Hardware" value={`${status?.hardware?.machine ?? "--"} · ${status?.hardware?.cpu_count ?? "--"} CPU`} />
