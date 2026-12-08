@@ -85,3 +85,37 @@ def try_ollama_json(prompt: str, timeout_s: float = 15.0) -> tuple[dict[str, Any
     except Exception:
         return None, telemetry
     return None, telemetry
+
+
+def try_ollama_chat(messages: list[dict[str, str]], timeout_s: float = 35.0) -> tuple[str | None, dict[str, Any]]:
+    """Attempt local Ollama multi-turn chat generation; returns (reply_text, telemetry)."""
+    telemetry: dict[str, Any] = {
+        "ollama_used": False,
+        "eval_count": 0,
+        "prompt_eval_count": 0,
+        "model": settings.ollama_chat_model,
+    }
+    if not check_ollama_model_installed(settings.ollama_chat_model):
+        return None, telemetry
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(
+                f"{settings.ollama_base_url.rstrip('/')}/api/chat",
+                json={
+                    "model": settings.ollama_chat_model,
+                    "messages": messages,
+                    "stream": False,
+                },
+            )
+            if resp.status_code == 200:
+                body = resp.json()
+                msg = body.get("message") or {}
+                content = str(msg.get("content") or "").strip()
+                telemetry["eval_count"] = int(body.get("eval_count") or 0)
+                telemetry["prompt_eval_count"] = int(body.get("prompt_eval_count") or 0)
+                if content:
+                    telemetry["ollama_used"] = True
+                    return content, telemetry
+    except Exception:
+        return None, telemetry
+    return None, telemetry

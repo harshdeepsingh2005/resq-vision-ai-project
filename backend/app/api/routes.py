@@ -640,7 +640,7 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
     """Conversational RAG Q&A grounded in NDMA/CWC/NRSC guidance, live flood watch, and model predictions."""
     import json
     from pathlib import Path
-    from backend.app.services.agents.llm_client import try_ollama_json
+    from backend.app.services.agents.llm_client import try_ollama_chat
     from backend.app.services.live_flood import check_live_flood_point, get_india_live_watch
 
     q_clean = payload.query.strip()
@@ -675,11 +675,18 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
 
     chunks = search_guidance(db, query=q_clean, top_k=payload.top_k)
 
+    requested_hazard = next((h for h in ("earthquake", "landslide", "fire", "flood") if h in q_lower), None)
     all_incidents = db.query(Incident).order_by(Incident.created_at.desc()).limit(12).all()
+    relevant_incidents = (
+        [i for i in all_incidents if i.hazard_type == requested_hazard]
+        if requested_hazard
+        else all_incidents
+    )
     incidents_lines = [
         f"- [{i.hazard_type.upper()}] {i.title} | Location: {i.location_label or 'Unknown'} | Status: {i.status}"
         + (f" ({i.latitude:.2f}, {i.longitude:.2f})" if i.latitude is not None and i.longitude is not None else "")
-        for i in all_incidents
+        + f" — {i.description}"
+        for i in relevant_incidents
     ]
     incidents_block = "Tracked Disaster Projects in System:\n" + ("\n".join(incidents_lines) if incidents_lines else "None logged yet.")
 
@@ -691,16 +698,17 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
         for s in india_scenes
     })
 
-    location_intent = any(
+    flood_or_river_intent = any(
         kw in q_lower
         for kw in (
             "where", "state", "district", "region", "river", "danger", "level", "above",
             "rising", "overflow", "rain", "weather", "status", "alert", "warning", "watch",
             "assam", "bihar", "punjab", "kerala", "haryana", "odisha", "bengal", "uttar",
-            "uttarakhand", "himachal", "gujarat", "live", "now", "current", "today",
-            "flood", "landslide", "fire", "earthquake", "project",
+            "live", "now", "current", "today", "flood", "immediate", "notice",
         )
     )
+    location_intent = flood_or_river_intent or requested_hazard is not None
+    fetch_live_rivers = flood_or_river_intent and requested_hazard not in ("earthquake", "landslide", "fire")
     prediction_intent = any(
         kw in q_lower
         for kw in ("predict", "forecast", "accuracy", "metric", "model", "unet", "u-net", "iou", "dice", "peak", "7-day", "7 day", "next", "confidence", "flooded", "area", "segmentation")
@@ -708,7 +716,7 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
 
     live_summary_lines: list[str] = []
     live_watch_data: dict | None = None
-    if location_intent or prediction_intent:
+    if fetch_live_rivers or prediction_intent:
         live_watch_data = get_india_live_watch(max_points=10)
         for item in live_watch_data.get("items", []):
             if item.get("live_available"):
@@ -784,37 +792,47 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
 
     answer_text = ""
     model_used = "grounded-extractive-fallback"
-    prompt = (
-        "You are ResQ AI, a friendly, clear, helpful disaster-intelligence assistant for everyday citizens and responders in India.\n"
-        "Answer naturally in plain English using ONLY the verified data below (projects, live river/rainfall forecasts, U-Net prediction metrics, and NDMA/CWC/NRSC guidance).\n"
-        "When asked about predictions or forecasts, give exact numbers (7-day river peak m³/s, 24h/72h rain mm, U-Net Flood IoU/Dice/Recall, and any segmentation area %).\n"
-        "When asked where events are happening, list the Indian states, districts, hazard types, and live risk levels.\n"
-        "Cite source IDs like [SRC-NDMA-FLOOD-2019] inline when using guidance.\n"
-        "Return JSON: {\"answer\": \"...\", \"key_actions\": [\"...\"]}.\n\n"
-        f"{history_block}"
+    system_prompt = (
+        "You are ResQ AI, a conversational, accurate disaster-intelligence assistant for India.\n"
+        "Answer the user's specific question directly in natural, plain English using ONLY the verified data below.\n"
+        "Rules:\n"
+        "- Do NOT repeat previous answers verbatim; directly address what the user just asked.\n"
+        "- If the user asks about a specific hazard (e.g. earthquake, landslide, fire), focus on that hazard's tracked projects and facts, and honestly note if live seismic/fire telemetry is not connected.\n"
+        "- When reporting live river watch data, state exact m³/s discharge, rainfall mm, and GloFAS risk level (Normal/Elevated/High); never claim official CWC meter-level Danger Level is exceeded unless provided.\n"
+        "- When citing guidance documents, include the source ID in brackets like [SRC-NDMA-FLOOD-2019].\n\n"
         f"{incident_summary}\n\n"
         f"{incidents_block}\n\n"
         f"Indexed Indian Satellite Flood Regions: {', '.join(scene_regions) if scene_regions else 'Assam, Bihar, Punjab'}\n\n"
         f"{live_block}\n\n"
         f"{pred_block}\n\n"
-        f"Question: {q_clean}\n\n"
         f"Verified Guidance Excerpts:\n{context_block}"
     )
-    ollama_resp, tel = try_ollama_json(prompt, timeout_s=18.0)
-    if ollama_resp and isinstance(ollama_resp.get("answer"), str) and ollama_resp["answer"].strip():
-        answer_text = ollama_resp["answer"].strip()
-        actions = ollama_resp.get("key_actions")
-        if isinstance(actions, list) and actions:
-            bullets = "\n".join(f"• {str(a).strip()}" for a in actions[:4] if str(a).strip())
-            if bullets:
-                answer_text = f"{answer_text}\n\nRecommended next steps:\n{bullets}"
+    chat_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for h in payload.history[-6:]:
+        role = "user" if h.get("role") == "user" else "assistant"
+        txt = str(h.get("text") or "").strip()
+        if txt:
+            chat_messages.append({"role": role, "content": txt[:600]})
+    chat_messages.append({"role": "user", "content": q_clean})
+
+    ollama_reply, tel = try_ollama_chat(chat_messages, timeout_s=35.0)
+    if ollama_reply:
+        answer_text = ollama_reply
         model_used = str(tel.get("model") or settings.ollama_chat_model)
 
     if not answer_text:
         parts: list[str] = []
         if prediction_intent and prediction_lines:
             parts.append("Model & Segmentation Predictions:\n" + "\n".join(f"• {l[2:]}" for l in prediction_lines))
-        if location_intent:
+        if requested_hazard in ("earthquake", "landslide", "fire"):
+            if relevant_incidents:
+                inc_txt = "\n".join(
+                    f"• {i.title} ({i.location_label or 'India'}, status={i.status}): {i.description}"
+                    for i in relevant_incidents
+                )
+                parts.append(f"Tracked {requested_hazard.title()} Projects:\n{inc_txt}")
+            parts.append(f"Note: Live {requested_hazard} sensor feeds are not streamed in this offline prototype; only local project records are shown.")
+        elif location_intent:
             if live_watch_data and live_watch_data.get("items"):
                 items = [it for it in live_watch_data["items"] if it.get("live_available")]
                 high_items = [it for it in items if it.get("risk_level") == "High"]
@@ -843,8 +861,8 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
                         "Highest current flows:\n" + "\n".join(lines)
                         + "\n(Note: Live risk uses Open-Meteo GloFAS discharge & rainfall; official CWC station Danger Level in meters is not streamed directly.)"
                     )
-            if all_incidents and not any(k in q_lower for k in ("river", "danger", "level")):
-                inc_txt = "\n".join(f"• [{i.hazard_type.upper()}] {i.title} — {i.location_label or 'India'} ({i.status})" for i in all_incidents[:6])
+            if relevant_incidents and not any(k in q_lower for k in ("river", "danger", "level")):
+                inc_txt = "\n".join(f"• [{i.hazard_type.upper()}] {i.title} — {i.location_label or 'India'} ({i.status})" for i in relevant_incidents[:6])
                 parts.append(f"Tracked Disaster Projects Across India:\n{inc_txt}")
         if chunks and not (location_intent and live_watch_data and live_watch_data.get("live_connected")):
             lead = chunks[0]
@@ -878,7 +896,7 @@ def knowledge_ask(payload: KnowledgeAskPayload, db: Session = Depends(get_db)) -
         "chunks": chunks,
         "live_watch": live_watch_data,
         "model_used": model_used,
-        "grounded": bool(parts) if not ollama_resp else True,
+        "grounded": bool(ollama_reply) or bool(parts),
     }
 
 
