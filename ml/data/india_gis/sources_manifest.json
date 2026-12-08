@@ -1,0 +1,38 @@
+{
+  "generated_at_utc": "2026-12-07T20:30:48.640549+00:00",
+  "crs": "EPSG:4326",
+  "layers": [
+    {
+      "id": "india_states_adm1",
+      "file": "india_states_adm1.geojson",
+      "features": 36,
+      "source": "geoBoundaries gbOpen IND ADM1",
+      "url": "https://www.geoboundaries.org/api/current/gbOpen/IND/ADM1/",
+      "licence": "CC BY 2.5 IN"
+    },
+    {
+      "id": "india_districts_adm2",
+      "file": "india_districts_adm2.geojson",
+      "features": 735,
+      "source": "geoBoundaries gbOpen IND ADM2",
+      "url": "https://www.geoboundaries.org/api/current/gbOpen/IND/ADM2/",
+      "licence": "ODbL 1.0"
+    },
+    {
+      "id": "india_rivers",
+      "file": "india_rivers.geojson",
+      "features": 54,
+      "source": "Natural Earth 1:10m Rivers + Lake Centerlines (clipped to India + 0.25 deg buffer)",
+      "url": "https://www.naturalearthdata.com/",
+      "licence": "Public Domain"
+    },
+    {
+      "id": "india_settlements",
+      "file": "india_settlements.geojson",
+      "features": 213,
+      "source": "Natural Earth 1:10m Populated Places (within India ADM1 boundary)",
+      "url": "https://www.naturalearthdata.com/",
+      "licence": "Public Domain"
+    }
+  ]
+}

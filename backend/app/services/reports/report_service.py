@@ -34,6 +34,8 @@ def build_report_payload(incident: Incident, assessment: Assessment | None, vers
             "status": incident.status,
         },
         "assessment": res.get("assessment", {}),
+        "grouped_claims": res.get("grouped_claims", {}),
+        "verification_metrics": res.get("verification_metrics", {}),
         "vision_interpretation": res.get("vision_interpretation", {}),
         "impact_assessment": res.get("impact_assessment", {}),
         "geospatial_summary": res.get("geospatial_summary", {}),
@@ -48,7 +50,7 @@ def generate_markdown_report(incident: Incident, assessment: Assessment | None, 
     settings.ensure_runtime_dirs()
     payload = build_report_payload(incident, assessment, version)
     lines = [
-        f"# ResQ-Vision AI — Incident Briefing Report (v{version})",
+        f"# ResQ India — Evidence-Grounded Briefing Report (v{version})",
         "",
         f"> **{payload['advisory_notice']}**",
         "",
@@ -65,19 +67,35 @@ def generate_markdown_report(incident: Incident, assessment: Assessment | None, 
     ]
 
     assess = payload["assessment"]
+    grouped = payload.get("grouped_claims", {})
     if assess:
         lines.extend(
             [
-                "## 2. Evidence & Findings (Provenance-Tagged)",
+                "## 2. Claim-Level Verification Summary",
                 f"**Summary:** {assess.get('summary', 'N/A')}",
                 "",
             ]
         )
-        for item in assess.get("evidence_items", []):
-            lines.append(
-                f"- **[{item.get('provenance')}]** {item.get('claim')} "
-                f"*(Ref: `{item.get('evidence_id')}` — {item.get('confidence_note')})*"
-            )
+        if grouped:
+            for status_key in ("VERIFIED", "INFERRED", "CONFLICTING", "UNVERIFIED", "UNKNOWN"):
+                bucket = grouped.get(status_key, [])
+                if not bucket:
+                    continue
+                lines.append(f"### {status_key} Findings ({len(bucket)})")
+                for clm in bucket:
+                    refs = ", ".join(clm.get("source_references") or []) or "none"
+                    lines.append(
+                        f"- **[{clm.get('claim_id')}]** {clm.get('claim_text')} "
+                        f"*(Category: `{clm.get('claim_category')}` | Refs: `{refs}` | "
+                        f"Geo: `{clm.get('geographic_reference') or 'N/A'}` | {clm.get('uncertainty_note')})*"
+                    )
+                lines.append("")
+        else:
+            for item in assess.get("evidence_items", []):
+                lines.append(
+                    f"- **[{item.get('provenance')}]** {item.get('claim')} "
+                    f"*(Ref: `{item.get('evidence_id')}` — {item.get('confidence_note')})*"
+                )
 
         lines.extend(["", "## 3. Uncertainties, Conflicts & Missing Information"])
         for u in assess.get("uncertainties", []):

@@ -195,8 +195,8 @@ def extract_geotiff_bounds(tif_path: Path) -> dict[str, Any]:
     return {"width": geo["width"], "height": geo["height"], "bbox": bbox, "footprint": footprint, "crs": "EPSG:4326"}
 
 
-def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
-    """Index real Sen1Floods11 S1Hand GeoTIFFs with metadata from Sen1Floods11_Metadata.geojson."""
+def import_sen1floods11_scenes(db: Session, max_scenes: int = 80) -> int:
+    """Index real Sen1Floods11 S1Hand GeoTIFFs with India scenes prioritized first."""
     s1_dir = Path("ml/data/raw/Sen1Floods11/v1.1/data/flood_events/HandLabeled/S1Hand")
     meta_path = Path("ml/data/raw/Sen1Floods11/Sen1Floods11_Metadata.geojson")
     if not s1_dir.exists():
@@ -211,8 +211,15 @@ def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
             if loc:
                 event_meta[loc] = props
 
+    from backend.app.services.geospatial.india_gis_service import query_india_spatial_context
+
+    ordered_tifs = sorted(
+        s1_dir.glob("*.tif"),
+        key=lambda p: (0 if p.name.startswith("India_") else 1, p.name),
+    )[:max_scenes]
+
     imported = 0
-    for tif_path in sorted(s1_dir.glob("*.tif"))[:max_scenes]:
+    for tif_path in ordered_tifs:
         scene_id = tif_path.stem
         if db.get(SatelliteScene, scene_id) is not None:
             continue
@@ -222,6 +229,15 @@ def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
         geo = extract_geotiff_bounds(tif_path)
         acq = str(ev.get("s1_date", "2020-01-01")).replace("/", "-")
         digest = hashlib.sha256(tif_path.read_bytes()).hexdigest()[:16]
+
+        india_meta: dict[str, Any] = {}
+        if event_name == "India" and len(geo.get("bbox", [])) == 4:
+            ctx = query_india_spatial_context(bbox=geo["bbox"])
+            india_meta = {
+                "india_states": ctx.get("states", []),
+                "india_districts": ctx.get("districts", []),
+                "india_rivers": [r["name"] for r in ctx.get("nearby_rivers", [])],
+            }
 
         scene = SatelliteScene(
             id=scene_id,
@@ -252,6 +268,7 @@ def import_sen1floods11_scenes(db: Session, max_scenes: int = 40) -> int:
                 "vh_thresh_db": ev.get("VH_thresh"),
                 "width": geo["width"],
                 "height": geo["height"],
+                **india_meta,
             },
         )
         db.add(scene)
@@ -431,13 +448,64 @@ def save_georeferenced_mask_tif(source_tif: Path, binary_mask: np.ndarray, out_t
     tifffile.imwrite(str(out_tif), binary_mask.astype(np.uint8), extratags=extratags)
 
 
-def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScene) -> dict[str, Any]:
-    """Compare two spatially aligned Sentinel-1 scenes across distinct acquisition dates."""
+def _extract_vh_band(arr: np.ndarray) -> np.ndarray:
+    """Return 2D VH band from either (C, H, W), (H, W, C), or (H, W) array."""
+    if arr.ndim == 2:
+        return arr
+    if arr.ndim == 3:
+        if arr.shape[0] <= 8 and arr.shape[1] > 8 and arr.shape[2] > 8:
+            return arr[1] if arr.shape[0] > 1 else arr[0]
+        if arr.shape[2] <= 8 and arr.shape[0] > 8 and arr.shape[1] > 8:
+            return arr[:, :, 1] if arr.shape[2] > 1 else arr[:, :, 0]
+        return arr[1] if arr.shape[0] > 1 else arr[0]
+    return arr
+
+
+def resample_band_to_reference(
+    src_path: Path,
+    ref_path: Path,
+    band_index: int = 2,
+) -> np.ndarray:
+    """Reproject and bilinear-resample a source raster band onto the exact reference GeoTIFF grid using rasterio."""
+    import rasterio
+    from rasterio.warp import Resampling, reproject
+
+    with rasterio.open(ref_path) as ref:
+        if ref.crs is None:
+            raise ValueError("Reference raster has no CRS.")
+        dst = np.full((ref.height, ref.width), np.nan, dtype=np.float32)
+        with rasterio.open(src_path) as src:
+            if src.crs is None:
+                raise ValueError("Source raster has no CRS.")
+            src_idx = min(band_index, src.count)
+            src_arr = src.read(src_idx).astype(np.float32)
+            reproject(
+                source=src_arr,
+                destination=dst,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                src_nodata=src.nodata,
+                dst_transform=ref.transform,
+                dst_crs=ref.crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.bilinear,
+            )
+    return dst
+
+
+def compare_scenes_temporal(
+    pre_scene: SatelliteScene,
+    post_scene: SatelliteScene,
+    auto_resample: bool = False,
+) -> dict[str, Any]:
+    """Compare two Sentinel-1 scenes across distinct acquisition dates (strict alignment unless auto_resample=True)."""
     if pre_scene.id == post_scene.id:
         raise ValueError("Temporal comparison requires two distinct observations.")
     if pre_scene.acquisition_at == post_scene.acquisition_at:
         raise ValueError(f"Scenes share identical acquisition date ({pre_scene.acquisition_at}); select distinct dates.")
-    if pre_scene.crs != post_scene.crs or pre_scene.crs == "Unknown":
+    if pre_scene.crs == "Unknown" or post_scene.crs == "Unknown":
+        raise ValueError(f"Incompatible or unknown CRS ({pre_scene.crs} vs {post_scene.crs}).")
+    if not auto_resample and pre_scene.crs != post_scene.crs:
         raise ValueError(f"Incompatible or unknown CRS ({pre_scene.crs} vs {post_scene.crs}).")
     if len(pre_scene.bbox_json) != 4 or len(post_scene.bbox_json) != 4:
         raise ValueError("Both scenes must have valid 4-element WGS84 bounding boxes.")
@@ -446,28 +514,35 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
 
     pre_geo = compute_geodesic_pixel_area_m2(Path(pre_scene.file_path))
     post_geo = compute_geodesic_pixel_area_m2(Path(post_scene.file_path))
-    if not pre_geo["verified"] or not post_geo["verified"]:
-        raise ValueError(f"Both scenes must carry valid unrotated EPSG:4326 GeoKeys and affine tags ({pre_geo['method']}, {post_geo['method']}).")
-    if pre_geo["width"] != post_geo["width"] or pre_geo["height"] != post_geo["height"]:
-        raise ValueError("Raster dimensions differ; grids are misaligned.")
-    if abs(pre_geo["sx"] - post_geo["sx"]) > 1e-9 or abs(pre_geo["sy"] - post_geo["sy"]) > 1e-9:
-        raise ValueError("Pixel scales differ between scenes; resample/align before comparing.")
-    pre_aff = pre_geo["affine"]
-    post_aff = post_geo["affine"]
-    if abs(pre_aff[1] - post_aff[1]) > 1e-9 or abs(pre_aff[3] - post_aff[3]) > 1e-9:
-        raise ValueError("Affine rotation/shear terms differ; grids are misaligned.")
-    tol_x = max(pre_geo["sx"] * 1e-4, 1e-9)
-    tol_y = max(pre_geo["sy"] * 1e-4, 1e-9)
-    if abs(pre_aff[2] - post_aff[2]) > tol_x or abs(pre_aff[5] - post_aff[5]) > tol_y:
-        raise ValueError("Affine tiepoint origins differ; grids are misaligned.")
 
-    pre_arr = tifffile.imread(pre_scene.file_path)
-    post_arr = tifffile.imread(post_scene.file_path)
-    pre_vh = pre_arr[1] if (pre_arr.ndim == 3 and pre_arr.shape[0] > 1) else pre_arr
-    post_vh = post_arr[1] if (post_arr.ndim == 3 and post_arr.shape[0] > 1) else post_arr
+    if auto_resample:
+        if not pre_geo["verified"]:
+            raise ValueError(f"Reference scene must carry valid EPSG:4326 GeoKeys ({pre_geo['method']}).")
+        pre_vh = _extract_vh_band(tifffile.imread(pre_scene.file_path))
+        post_vh = resample_band_to_reference(Path(post_scene.file_path), Path(pre_scene.file_path), band_index=2)
+        grid_alignment = "rasterio_bilinear_reprojected_to_pre"
+    else:
+        if not pre_geo["verified"] or not post_geo["verified"]:
+            raise ValueError(f"Both scenes must carry valid unrotated EPSG:4326 GeoKeys and affine tags ({pre_geo['method']}, {post_geo['method']}).")
+        if pre_geo["width"] != post_geo["width"] or pre_geo["height"] != post_geo["height"]:
+            raise ValueError("Raster dimensions differ; grids are misaligned.")
+        if abs(pre_geo["sx"] - post_geo["sx"]) > 1e-9 or abs(pre_geo["sy"] - post_geo["sy"]) > 1e-9:
+            raise ValueError("Pixel scales differ between scenes; resample/align before comparing.")
+        pre_aff = pre_geo["affine"]
+        post_aff = post_geo["affine"]
+        if abs(pre_aff[1] - post_aff[1]) > 1e-9 or abs(pre_aff[3] - post_aff[3]) > 1e-9:
+            raise ValueError("Affine rotation/shear terms differ; grids are misaligned.")
+        tol_x = max(pre_geo["sx"] * 1e-4, 1e-9)
+        tol_y = max(pre_geo["sy"] * 1e-4, 1e-9)
+        if abs(pre_aff[2] - post_aff[2]) > tol_x or abs(pre_aff[5] - post_aff[5]) > tol_y:
+            raise ValueError("Affine tiepoint origins differ; grids are misaligned.")
 
-    if pre_vh.shape != post_vh.shape:
-        raise ValueError(f"Raster dimensions differ ({pre_vh.shape} vs {post_vh.shape}); align grids before comparing.")
+        pre_vh = _extract_vh_band(tifffile.imread(pre_scene.file_path))
+        post_vh = _extract_vh_band(tifffile.imread(post_scene.file_path))
+
+        if pre_vh.shape != post_vh.shape:
+            raise ValueError(f"Raster dimensions differ ({pre_vh.shape} vs {post_vh.shape}); align grids before comparing.")
+        grid_alignment = "strict_native_affine_match"
 
     pre_thresh = float(pre_scene.metadata_json.get("vh_thresh_db") or -20.0)
     post_thresh = float(post_scene.metadata_json.get("vh_thresh_db") or -20.0)
@@ -492,6 +567,7 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
         "post_scene_id": post_scene.id,
         "post_acquisition_at": post_scene.acquisition_at,
         "crs": pre_scene.crs,
+        "grid_alignment": grid_alignment,
         "area_calculation_method": pre_geo["method"],
         "valid_pixels": valid_count,
         "pre_water_km2": round(pre_km2, 4),
@@ -501,4 +577,298 @@ def compare_scenes_temporal(pre_scene: SatelliteScene, post_scene: SatelliteScen
         "receded_water_km2": round(receded_km2, 4),
         "caveat": "SAR threshold comparison only; verify against incidence angle, speckle, and permanent water.",
     }
+
+
+def _find_s2_optical_path(scene: SatelliteScene) -> Path | None:
+    """Resolve matching Sentinel-2 optical GeoTIFF (Sen1Floods11 S2Hand or STAC S2L2A)."""
+    fp = Path(scene.file_path)
+    if "S2L2A" in scene.id or scene.sensor == "MSI":
+        return fp if fp.exists() else None
+    if scene.id.endswith("_S1Hand") and settings.has_external_data:
+        s2_name = scene.id.replace("_S1Hand", "_S2Hand") + ".tif"
+        candidate = settings.external_data_dir / "sen1floods11" / "S2Hand" / s2_name
+        if settings.safe_exists(candidate):
+            return candidate
+    return None
+
+
+def _read_s2_optical_bands(s2_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Return (blue, green, red, nir, swir) 2D float32 arrays for either 13-band S2Hand or 5-band STAC S2L2A."""
+    import rasterio
+
+    with rasterio.open(s2_path) as src:
+        count = src.count
+        if count >= 12:
+            # Sen1Floods11 S2Hand 13-band order: B02=2, B03=3, B04=4, B08=8, B11=12
+            blue = src.read(2).astype(np.float32)
+            green = src.read(3).astype(np.float32)
+            red = src.read(4).astype(np.float32)
+            nir = src.read(8).astype(np.float32)
+            swir = src.read(12).astype(np.float32)
+            return blue, green, red, nir, swir
+        # 5-band Earth Search stack: [blue, green, red, nir, swir16]
+        blue = src.read(1).astype(np.float32)
+        green = src.read(2).astype(np.float32)
+        red = src.read(3).astype(np.float32)
+        nir = src.read(4).astype(np.float32)
+        swir = src.read(5).astype(np.float32) if count >= 5 else None
+        return blue, green, red, nir, swir
+
+
+def render_s2_optical_product(
+    db: Session,
+    scene: SatelliteScene,
+    preset: str = "s2_true_color",
+    contrast: float = 1.0,
+    brightness: float = 0.0,
+) -> tuple[RasterProduct, RasterProcessingJob]:
+    """Render Sentinel-2 optical RGB, False Color (NIR/R/G), NDWI, or MNDWI raster overlay."""
+    s2_path = _find_s2_optical_path(scene)
+    if s2_path is None:
+        raise FileNotFoundError(
+            f"No aligned Sentinel-2 optical GeoTIFF found for scene '{scene.id}' (mount SanDisk ResQIndia_Data for India S2Hand)."
+        )
+
+    blue, green, red, nir, swir = _read_s2_optical_bands(s2_path)
+    settings.ensure_runtime_dirs()
+    out_key = f"s2_{scene.id}_{preset}_{uuid.uuid4().hex[:6]}.png"
+    out_path = settings.overlay_dir / out_key
+    area_km2: float | None = None
+
+    geo_px = compute_geodesic_pixel_area_m2(s2_path)
+    px_m2 = geo_px["pixel_area_m2"] or (scene.resolution_m ** 2)
+
+    if preset == "s2_true_color":
+        scale_max = 3200.0
+        rgb = np.stack(
+            [
+                _stretch_u8(red, 0.0, scale_max, contrast, brightness),
+                _stretch_u8(green, 0.0, scale_max, contrast, brightness),
+                _stretch_u8(blue, 0.0, scale_max, contrast, brightness),
+            ],
+            axis=2,
+        )
+        Image.fromarray(rgb, mode="RGB").save(out_path, format="PNG")
+    elif preset == "s2_false_color":
+        rgb = np.stack(
+            [
+                _stretch_u8(nir, 0.0, 4000.0, contrast, brightness),
+                _stretch_u8(red, 0.0, 3200.0, contrast, brightness),
+                _stretch_u8(green, 0.0, 3200.0, contrast, brightness),
+            ],
+            axis=2,
+        )
+        Image.fromarray(rgb, mode="RGB").save(out_path, format="PNG")
+    elif preset in {"s2_ndwi", "s2_mndwi"}:
+        if preset == "s2_mndwi" and swir is not None:
+            idx = compute_mndwi(green, swir)
+        else:
+            idx = compute_ndwi(green, nir)
+        water = np.isfinite(idx) & (idx > 0.05) & ((green + nir) > 0)
+        rgba = np.zeros((idx.shape[0], idx.shape[1], 4), dtype=np.uint8)
+        rgba[water] = [14, 165, 233, 185]
+        Image.fromarray(rgba, mode="RGBA").save(out_path, format="PNG")
+        area_km2 = round(float(np.sum(water)) * px_m2 / 1_000_000.0, 4)
+    else:
+        raise ValueError(f"Unsupported Sentinel-2 optical preset: {preset}")
+
+    product = RasterProduct(
+        scene_id=scene.id,
+        product_type="optical_visualization" if preset in {"s2_true_color", "s2_false_color"} else "optical_water_index",
+        preset_name=preset,
+        storage_key=out_key,
+        bbox_json=scene.bbox_json,
+        crs=scene.crs,
+        area_km2=area_km2,
+        metadata_json={"source_tif": s2_path.name, "area_calculation_method": geo_px["method"], "pixel_area_m2": px_m2},
+    )
+    db.add(product)
+    db.flush()
+    job = RasterProcessingJob(
+        scene_id=scene.id,
+        algorithm=preset,
+        algorithm_version="0.2.0",
+        parameters_json={"contrast": contrast, "brightness": brightness},
+        status="completed",
+        output_product_id=product.id,
+        qc_json={"source_file": s2_path.name},
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(product)
+    db.refresh(job)
+    return product, job
+
+
+def render_ground_truth_and_jrc_masks(db: Session, scene: SatelliteScene) -> dict[str, Any]:
+    """Render aligned Sen1Floods11 LabelHand ground-truth & JRC permanent-water comparison PNGs."""
+    settings.ensure_runtime_dirs()
+    out: dict[str, Any] = {"scene_id": scene.id, "layers": []}
+    if not scene.id.endswith("_S1Hand"):
+        return out
+
+    label_path = Path("ml/data/raw/Sen1Floods11/v1.1/data/flood_events/HandLabeled/LabelHand") / (
+        scene.id.replace("_S1Hand", "_LabelHand") + ".tif"
+    )
+    jrc_path = settings.external_data_dir / "sen1floods11" / "JRCWaterHand" / (
+        scene.id.replace("_S1Hand", "_JRCWaterHand") + ".tif"
+    )
+    geo_px = compute_geodesic_pixel_area_m2(Path(scene.file_path))
+    px_km2 = (geo_px["pixel_area_m2"] or (scene.resolution_m ** 2)) / 1_000_000.0
+
+    for kind, tif_p, color_rgba, label_text in [
+        ("ground_truth_label", label_path, [245, 158, 11, 175], "Ground Truth Flood (LabelHand)"),
+        ("jrc_permanent_water", jrc_path, [59, 130, 246, 175], "JRC Permanent Water"),
+    ]:
+        if not settings.safe_exists(tif_p):
+            continue
+        arr = tifffile.imread(str(tif_p))
+        if arr.ndim == 3:
+            arr = arr[0]
+        water = arr == 1
+        rgba = np.zeros((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+        rgba[water] = color_rgba
+        key = f"ref_{scene.id}_{kind}_{uuid.uuid4().hex[:6]}.png"
+        Image.fromarray(rgba, mode="RGBA").save(settings.overlay_dir / key, format="PNG")
+        area_km2 = round(float(np.sum(water)) * px_km2, 4)
+
+        prod = RasterProduct(
+            scene_id=scene.id,
+            product_type=kind,
+            preset_name=kind,
+            storage_key=key,
+            bbox_json=scene.bbox_json,
+            crs=scene.crs,
+            area_km2=area_km2,
+            metadata_json={"source_tif": tif_p.name},
+        )
+        db.add(prod)
+        db.flush()
+        out["layers"].append(
+            {
+                "kind": kind,
+                "label": label_text,
+                "product_id": prod.id,
+                "image_url": f"/api/v1/satellite/products/{prod.id}/image",
+                "bbox": scene.bbox_json,
+                "area_km2": area_km2,
+            }
+        )
+    db.commit()
+    return out
+
+
+def compute_scene_dem_terrain(db: Session, scene: SatelliteScene) -> dict[str, Any]:
+    """Extract Copernicus DEM GLO-30 elevation, slope, and hillshade overlay for a scene bbox."""
+    dem_dir = settings.external_data_dir / "dem_glo30"
+    if not settings.safe_exists(dem_dir) or len(scene.bbox_json) != 4:
+        return {"available": False, "reason": "Copernicus DEM tiles not mounted or scene has no bbox."}
+
+    import rasterio
+    from rasterio.windows import from_bounds
+
+    lon_min, lat_min, lon_max, lat_max = [float(v) for v in scene.bbox_json]
+    lat_deg = int(math.floor(lat_min))
+    lon_deg = int(math.floor(lon_min))
+    tile_path = dem_dir / f"Copernicus_DSM_COG_10_N{lat_deg:02d}_00_E{lon_deg:03d}_00_DEM.tif"
+    if not settings.safe_exists(tile_path):
+        return {"available": False, "reason": f"DEM tile missing for N{lat_deg:02d} E{lon_deg:03d}."}
+
+    with rasterio.open(tile_path) as src:
+        win = from_bounds(lon_min, lat_min, lon_max, lat_max, transform=src.transform)
+        elev = src.read(1, window=win, boundless=True, fill_value=np.nan).astype(np.float32)
+
+    valid = np.isfinite(elev)
+    if not np.any(valid):
+        return {"available": False, "reason": "DEM read returned empty elevation."}
+
+    slope_deg, hillshade = compute_dem_slope_hillshade(np.nan_to_num(elev, nan=float(np.nanmedian(elev))), cell_size_m=30.0)
+    settings.ensure_runtime_dirs()
+    hs_key = f"dem_hs_{scene.id}_{uuid.uuid4().hex[:6]}.png"
+    hs_rgba = np.zeros((hillshade.shape[0], hillshade.shape[1], 4), dtype=np.uint8)
+    hs_rgba[..., 0] = hillshade
+    hs_rgba[..., 1] = hillshade
+    hs_rgba[..., 2] = hillshade
+    hs_rgba[..., 3] = 175
+    Image.fromarray(hs_rgba, mode="RGBA").save(settings.overlay_dir / hs_key, format="PNG")
+
+    prod = RasterProduct(
+        scene_id=scene.id,
+        product_type="dem_hillshade",
+        preset_name="copernicus_dem_glo30",
+        storage_key=hs_key,
+        bbox_json=scene.bbox_json,
+        crs="EPSG:4326",
+        area_km2=None,
+        metadata_json={"tile": tile_path.name},
+    )
+    db.add(prod)
+    db.commit()
+    return {
+        "available": True,
+        "dataset": "Copernicus DEM GLO-30 (30m)",
+        "tile": tile_path.name,
+        "elevation_min_m": round(float(np.nanmin(elev)), 1),
+        "elevation_mean_m": round(float(np.nanmean(elev)), 1),
+        "elevation_max_m": round(float(np.nanmax(elev)), 1),
+        "slope_mean_deg": round(float(np.nanmean(slope_deg)), 2),
+        "slope_max_deg": round(float(np.nanmax(slope_deg)), 2),
+        "hillshade_product_id": prod.id,
+        "hillshade_url": f"/api/v1/satellite/products/{prod.id}/image",
+        "bbox": scene.bbox_json,
+    }
+
+
+def import_external_india_scenes(db: Session) -> int:
+    """Index clipped multi-date Sentinel-2 L2A GeoTIFFs (Assam/Bihar/Punjab) from SanDisk USB."""
+    ext_dir = settings.external_data_dir / "india_multi_date"
+    if not settings.safe_exists(ext_dir):
+        return 0
+    import rasterio
+
+    imported = 0
+    for tif_path in sorted(ext_dir.glob("*.tif")):
+        if tif_path.name.startswith("."):
+            continue
+        scene_id = tif_path.stem
+        if db.get(SatelliteScene, scene_id) is not None:
+            continue
+        with rasterio.open(tif_path) as src:
+            b = src.bounds
+            tags = src.tags()
+            bbox = [round(b.left, 6), round(b.bottom, 6), round(b.right, 6), round(b.top, 6)]
+            footprint = {
+                "type": "Polygon",
+                "coordinates": [[[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]], [bbox[0], bbox[1]]]],
+            }
+            acq = str(tags.get("acquisition_datetime", "2024-01-01"))[:10]
+            cloud = tags.get("cloud_cover")
+            scene = SatelliteScene(
+                id=scene_id,
+                dataset_id="india_sentinel2_multidate",
+                provider="ESA Copernicus / AWS Earth Search STAC",
+                platform="Sentinel-2",
+                sensor="MSI",
+                product_type="L2A_COG_CLIP",
+                acquisition_at=acq,
+                footprint_json=footprint,
+                bbox_json=bbox,
+                crs="EPSG:4326",
+                resolution_m=20.0,
+                bands_json=["B02", "B03", "B04", "B08", "B11"][: src.count],
+                cloud_cover=float(cloud) if cloud else None,
+                file_path=str(tif_path),
+                file_format="GeoTIFF",
+                processing_level="Level-2A BOA Reflectance",
+                licence="Copernicus Open Access",
+                checksum=hashlib.sha256(tif_path.read_bytes()).hexdigest()[:16],
+                status="available_external_usb",
+                qc_status="passed",
+                metadata_json={"stac_id": tags.get("stac_id", ""), "location": "India", "width": src.width, "height": src.height},
+            )
+            db.add(scene)
+            imported += 1
+    if imported:
+        db.commit()
+    return imported
 

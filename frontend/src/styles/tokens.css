@@ -1,43 +1,48 @@
 :root {
-  /* Core Geospatial Dark Palette */
-  --color-ground: #080D16;
-  --color-recessed: #070B12;
-  --color-surface: #101827;
-  --color-surface-secondary: #172235;
-  --color-elevated: #1D2B40;
+  /* ResQ India Deep Navy Command & Scientific Lab Palette */
+  --color-ground: #060B16;
+  --color-recessed: #0A1120;
+  --color-surface: #0F192D;
+  --color-surface-secondary: #142038;
+  --color-elevated: #1B2B47;
 
-  /* Typography */
   --color-ink-primary: #F1F5F9;
   --color-ink-secondary: #94A3B8;
   --color-ink-muted: #64748B;
 
-  /* Accents & Semantic Status */
-  --color-cyan: #22D3EE;
-  --color-cyan-bright: #67E8F9;
-  --color-cyan-tint: rgba(34, 211, 238, 0.12);
+  /* Brand & Epistemic Semantic Colors */
+  --color-accent: #EA580C;
+  --color-accent-bright: #FB923C;
+  --color-accent-tint: rgba(234, 88, 12, 0.14);
 
-  --color-lime: #34D399;
-  --color-lime-tint: rgba(52, 211, 153, 0.12);
+  --color-cyan: #0EA5E9;
+  --color-cyan-bright: #38BDF8;
+  --color-cyan-tint: rgba(14, 165, 233, 0.14);
 
-  --color-amber: #FBBF24;
-  --color-amber-tint: rgba(251, 191, 36, 0.12);
+  --color-verified: #22C55E;
+  --color-verified-tint: rgba(34, 197, 94, 0.13);
 
-  --color-coral: #FB7185;
-  --color-coral-tint: rgba(251, 113, 133, 0.12);
+  --color-amber: #F59E0B;
+  --color-amber-tint: rgba(245, 158, 11, 0.13);
 
-  --color-violet: #A78BFA;
-  --color-violet-tint: rgba(167, 139, 250, 0.12);
+  --color-coral: #EF4444;
+  --color-coral-tint: rgba(239, 68, 68, 0.13);
 
-  /* Borders & Surfaces */
-  --color-border: #263449;
-  --color-border-strong: #334663;
-  --header-bg: rgba(8, 13, 22, 0.94);
-  --map-frame-bg: #050911;
+  --color-violet: #94A3B8;
+  --color-violet-tint: rgba(148, 163, 184, 0.13);
 
-  --badge-model-text: #DDD6FE;
-  --badge-verified-text: #6EE7B7;
+  --color-lime: #22C55E;
+  --color-lime-tint: rgba(34, 197, 94, 0.13);
+
+  --color-border: #223352;
+  --color-border-strong: #324A75;
+  --header-bg: rgba(6, 11, 22, 0.95);
+  --map-frame-bg: #050912;
+
+  --badge-model-text: #BAE6FD;
+  --badge-verified-text: #86EFAC;
   --badge-uncertain-text: #FDE68A;
-  --badge-danger-text: #FECDD3;
+  --badge-danger-text: #FCA5A5;
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
@@ -45,15 +50,8 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
-  --radius-full: 9999px;
 
-  --space-xs: 4px;
-  --space-sm: 8px;
-  --space-md: 14px;
-  --space-lg: 20px;
-
-  --focus-ring: 0 0 0 2px #080D16, 0 0 0 4px #22D3EE;
-  --ease-signal: cubic-bezier(0.2, 0, 0, 1);
+  --focus-ring: 0 0 0 2px #060B16, 0 0 0 4px #38BDF8;
 }
 
 [data-theme="light"] {
@@ -67,31 +65,38 @@
   --color-ink-secondary: #475569;
   --color-ink-muted: #64748B;
 
-  --color-cyan: #0891B2;
-  --color-cyan-bright: #0E7490;
-  --color-cyan-tint: rgba(8, 145, 178, 0.1);
+  --color-accent: #C2410C;
+  --color-accent-bright: #EA580C;
+  --color-accent-tint: rgba(194, 65, 12, 0.10);
 
-  --color-lime: #059669;
-  --color-lime-tint: rgba(5, 150, 105, 0.1);
+  --color-cyan: #0284C7;
+  --color-cyan-bright: #0369A1;
+  --color-cyan-tint: rgba(2, 132, 199, 0.10);
+
+  --color-verified: #16A34A;
+  --color-verified-tint: rgba(22, 163, 74, 0.10);
 
   --color-amber: #D97706;
-  --color-amber-tint: rgba(217, 119, 6, 0.1);
+  --color-amber-tint: rgba(217, 119, 6, 0.10);
 
-  --color-coral: #E11D48;
-  --color-coral-tint: rgba(225, 29, 72, 0.1);
+  --color-coral: #DC2626;
+  --color-coral-tint: rgba(220, 38, 38, 0.10);
 
-  --color-violet: #6D28D9;
-  --color-violet-tint: rgba(109, 40, 217, 0.1);
+  --color-violet: #475569;
+  --color-violet-tint: rgba(71, 85, 105, 0.10);
+
+  --color-lime: #16A34A;
+  --color-lime-tint: rgba(22, 163, 74, 0.10);
 
   --color-border: #CBD5E1;
   --color-border-strong: #94A3B8;
-  --header-bg: rgba(248, 250, 252, 0.94);
+  --header-bg: rgba(248, 250, 252, 0.95);
   --map-frame-bg: #E2E8F0;
 
-  --badge-model-text: #5B21B6;
-  --badge-verified-text: #065F46;
+  --badge-model-text: #0369A1;
+  --badge-verified-text: #166534;
   --badge-uncertain-text: #92400E;
-  --badge-danger-text: #9F1239;
+  --badge-danger-text: #991B1B;
 
-  --focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #0891B2;
+  --focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #0284C7;
 }

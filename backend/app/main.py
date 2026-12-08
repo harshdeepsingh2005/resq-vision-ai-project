@@ -16,7 +16,10 @@ from backend.app.core.config import settings
 from backend.app.db.session import Base, SessionLocal, engine
 from backend.app.models.entities import Dataset, TrainingRun
 from backend.app.services.rag.knowledge_service import sync_knowledge_corpus
-from backend.app.services.satellite.satellite_service import import_sen1floods11_scenes
+from backend.app.services.satellite.satellite_service import (
+    import_external_india_scenes,
+    import_sen1floods11_scenes,
+)
 
 
 def _seed_dataset_catalogue(db) -> None:
@@ -25,6 +28,7 @@ def _seed_dataset_catalogue(db) -> None:
         db.delete(stale)
 
     sen1_ready = Path("ml/data/manifests/sen1floods11_manifest.csv").exists()
+    holdout_ready = Path("ml/data/manifests/sen1floods11_india_holdout_manifest.csv").exists()
     defaults = [
         Dataset(
             id="sen1floods11",
@@ -37,6 +41,18 @@ def _seed_dataset_catalogue(db) -> None:
             manifest_path="ml/data/manifests/sen1floods11_manifest.csv" if sen1_ready else "",
             status="ready" if sen1_ready else "not_downloaded",
             notes="Must download (Primary MVP): Flood segmentation using satellite imagery (446 HandLabeled S1 SAR chips).",
+        ),
+        Dataset(
+            id="sen1floods11_india_holdout",
+            name="Sen1Floods11 (India Holdout)",
+            version="v1.1",
+            source_url="https://github.com/cloudtostreet/Sen1Floods11",
+            licence="CC BY 4.0 (verify before redistribution)",
+            modality="sar_dual_pol",
+            classes_json=["background", "flood_water"],
+            manifest_path="ml/data/manifests/sen1floods11_india_holdout_manifest.csv" if holdout_ready else "",
+            status="ready" if holdout_ready else "not_downloaded",
+            notes="Event-disjoint India Assam holdout evaluation split (68 Assam S1Hand test chips, zero split leakage).",
         ),
         Dataset(
             id="floodnet",
@@ -109,7 +125,8 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         sync_knowledge_corpus(db)
         _seed_dataset_catalogue(db)
-        import_sen1floods11_scenes(db, max_scenes=40)
+        import_sen1floods11_scenes(db, max_scenes=80)
+        import_external_india_scenes(db)
     yield
 
 

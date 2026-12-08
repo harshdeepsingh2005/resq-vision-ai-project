@@ -18,12 +18,15 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.app.api.investigation import investigation_router
+
 from backend.app.core.config import settings
 from backend.app.db.session import get_db
 from backend.app.models.entities import (
     AgentEvent,
     Assessment,
     AuditEvent,
+    ClaimRecord,
     CVAnalysis,
     CVReview,
     Dataset,
@@ -46,6 +49,7 @@ from backend.app.models.entities import (
 from backend.app.schemas.contracts import (
     AssessmentCreate,
     AssessmentReviewCreate,
+    ClaimReviewCreate,
     CVReviewCreate,
     IncidentCreate,
     IncidentUpdate,
@@ -59,7 +63,7 @@ from backend.app.services.geospatial.geo_service import (
     inspect_tiff_metadata,
     parse_geojson_summary,
 )
-from backend.app.services.rag.knowledge_service import search_guidance
+from backend.app.services.rag.knowledge_service import evaluate_retrieval, search_guidance
 from backend.app.services.reports.report_service import (
     generate_markdown_report,
     render_simple_pdf,
@@ -69,7 +73,10 @@ from backend.app.services.satellite.providers import PROVIDER_REGISTRY
 from backend.app.services.satellite.satellite_service import (
     compare_scenes_temporal,
     compute_geodesic_pixel_area_m2,
+    compute_scene_dem_terrain,
+    render_ground_truth_and_jrc_masks,
     render_s1_raster_product,
+    render_s2_optical_product,
     save_georeferenced_mask_tif,
 )
 from ml.src.datasets.flood_dataset import validate_manifest
@@ -77,6 +84,7 @@ from backend.app.services.storage import MediaValidationError, validate_and_stor
 from ml.src.inference.predictor import MODEL_NAME, MODEL_VERSION, FloodSegmentationPredictor
 
 router = APIRouter(prefix="/api/v1")
+router.include_router(investigation_router)
 
 _predictor: FloodSegmentationPredictor | None = None
 
@@ -284,6 +292,7 @@ def get_incident(incident_id: str, db: Session = Depends(get_db)) -> dict:
         else []
     )
     assessments = db.query(Assessment).filter_by(incident_id=incident_id).order_by(Assessment.created_at.desc()).all()
+    claims = db.query(ClaimRecord).filter_by(incident_id=incident_id).order_by(ClaimRecord.created_at.asc()).all()
     reports = db.query(Report).filter_by(incident_id=incident_id).order_by(Report.version.desc()).all()
     audits = db.query(AuditEvent).filter_by(incident_id=incident_id).order_by(AuditEvent.created_at.desc()).all()
 
@@ -292,6 +301,7 @@ def get_incident(incident_id: str, db: Session = Depends(get_db)) -> dict:
         "media": [_serialize_media(m) for m in media],
         "analyses": [_serialize_analysis(a, [r for r in reviews if r.analysis_id == a.id]) for a in analyses],
         "assessments": [_serialize_assessment(db, a) for a in assessments],
+        "claims": [_serialize_claim(c) for c in claims],
         "reports": [_serialize_report(r) for r in reports],
         "audit_events": [
             {
@@ -534,6 +544,8 @@ def start_assessment(
         include_geospatial=payload.include_geospatial,
         include_resource_planning=payload.include_resource_planning,
         actor_id=user.id,
+        arm=payload.arm,
+        scene_ids=payload.scene_ids,
     )
     _audit(db, user.id, "assessment.run", "assessment", assessment.id, incident_id)
     db.commit()
@@ -596,6 +608,52 @@ def guidance_search(
             for s in sources
         ],
     }
+
+
+@router.get("/incidents/{incident_id}/claims")
+def list_incident_claims(incident_id: str, db: Session = Depends(get_db)) -> dict:
+    claims = db.query(ClaimRecord).filter_by(incident_id=incident_id).order_by(ClaimRecord.created_at.asc()).all()
+    return {"items": [_serialize_claim(c) for c in claims], "total": len(claims)}
+
+
+@router.post("/claims/{claim_id}/review")
+def review_claim(
+    claim_id: str,
+    payload: ClaimReviewCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    claim = db.get(ClaimRecord, claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim record not found.")
+
+    claim.reviewer_decision = payload.decision
+    claim.reviewer_notes = payload.notes
+    claim.reviewed_by = user.id
+    claim.reviewed_at = datetime.now(timezone.utc)
+    if payload.edited_claim_text is not None and payload.decision == "edited":
+        claim.claim_text = payload.edited_claim_text
+
+    db.add(
+        HumanReviewDecision(
+            entity_type="claim",
+            entity_id=claim.id,
+            decision=payload.decision,
+            notes=payload.notes,
+            reviewer_id=user.id,
+        )
+    )
+    _audit(db, user.id, f"claim.review.{payload.decision}", "claim", claim.id, claim.incident_id)
+    db.commit()
+    db.refresh(claim)
+    return _serialize_claim(claim)
+
+
+@router.post("/guidance/evaluate")
+def evaluate_guidance_retrieval(payload: dict, db: Session = Depends(get_db)) -> dict:
+    queries = payload.get("queries", [])
+    top_k = int(payload.get("top_k", 5))
+    return evaluate_retrieval(db, queries, top_k=top_k)
 
 
 @router.get("/guidance/sources")
@@ -690,6 +748,16 @@ def ml_overview(db: Session = Depends(get_db)) -> dict:
             for e in experiments
         ],
     }
+
+
+@router.get("/ml/india-evaluation")
+def get_india_ml_evaluation() -> dict:
+    eval_path = Path("ml/reports/india_assam_evaluation.json")
+    if not eval_path.exists():
+        return {"available": False, "reason": "ml/reports/india_assam_evaluation.json not generated yet."}
+    import json as _json
+
+    return {"available": True, **_json.loads(eval_path.read_text(encoding="utf-8"))}
 
 
 @router.post("/ml/experiments", status_code=201)
@@ -787,15 +855,31 @@ async def upload_geospatial_layer(
 def list_satellite_scenes(
     sensor: str | None = Query(default=None),
     location: str | None = Query(default=None),
-    limit: int = Query(default=40, le=200),
+    limit: int = Query(default=140, le=500),
     db: Session = Depends(get_db),
 ) -> dict:
+    from sqlalchemy import case
+
     q = db.query(SatelliteScene)
     if sensor:
         q = q.filter(SatelliteScene.sensor == sensor)
     if location:
         q = q.filter(SatelliteScene.id.ilike(f"%{location}%"))
-    items = q.order_by(SatelliteScene.acquisition_at.desc(), SatelliteScene.id.asc()).limit(limit).all()
+    items = (
+        q.order_by(
+            case(
+                (SatelliteScene.id.ilike("Assam%"), 0),
+                (SatelliteScene.id.ilike("Bihar%"), 0),
+                (SatelliteScene.id.ilike("Punjab%"), 0),
+                (SatelliteScene.id.ilike("India%"), 1),
+                else_=2,
+            ),
+            SatelliteScene.acquisition_at.desc(),
+            SatelliteScene.id.asc(),
+        )
+        .limit(limit)
+        .all()
+    )
     return {
         "items": [
             {
@@ -890,7 +974,10 @@ def render_satellite_scene(
     if not scene:
         raise HTTPException(status_code=404, detail="Satellite scene not found.")
     try:
-        product, job = render_s1_raster_product(db, scene, preset=preset, contrast=contrast, brightness=brightness)
+        if preset.startswith("s2_"):
+            product, job = render_s2_optical_product(db, scene, preset=preset, contrast=contrast, brightness=brightness)
+        else:
+            product, job = render_s1_raster_product(db, scene, preset=preset, contrast=contrast, brightness=brightness)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit(db, user.id, f"satellite.render.{preset}", "raster_product", product.id)
@@ -908,6 +995,43 @@ def render_satellite_scene(
         },
         "job": {"id": job.id, "algorithm": job.algorithm, "status": job.status, "qc": job.qc_json},
     }
+
+
+@router.get("/satellite/scenes/{scene_id}/comparison-layers")
+def get_scene_comparison_layers(scene_id: str, db: Session = Depends(get_db)) -> dict:
+    scene = db.get(SatelliteScene, scene_id)
+    if not scene:
+        raise HTTPException(status_code=404, detail="Satellite scene not found.")
+    ref_masks = render_ground_truth_and_jrc_masks(db, scene)
+    terrain = compute_scene_dem_terrain(db, scene)
+    return {
+        "scene_id": scene_id,
+        "reference_layers": ref_masks.get("layers", []),
+        "terrain": terrain,
+        "external_usb_mounted": settings.has_external_data,
+    }
+
+
+@router.get("/satellite/mosaics")
+def get_satellite_mosaics() -> dict:
+    import json as _json
+
+    manifest_path = settings.overlay_dir / "assam_mosaic_manifest.json"
+    mosaics = _json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    return {
+        "mosaics": mosaics,
+        "external_usb_mounted": settings.has_external_data,
+    }
+
+
+@router.get("/overlays/{filename}")
+def get_overlay_asset(filename: str):
+    safe_name = Path(filename).name
+    path = (settings.overlay_dir / safe_name).resolve()
+    if path.parent != settings.overlay_dir.resolve() or not path.exists():
+        raise HTTPException(status_code=404, detail="Overlay file not found.")
+    media = "image/png" if path.suffix.lower() == ".png" else "application/octet-stream"
+    return FileResponse(path, media_type=media)
 
 
 @router.post("/satellite/scenes/{scene_id}/segment", status_code=201)
@@ -932,6 +1056,7 @@ def segment_satellite_scene(
         analysis_id=out_key,
         incident_id="satellite_catalogue",
         media_id=scene.id,
+        transparent_only=True,
     )
     flood_cls = next((c for c in prediction["predictions"]["classes"] if c["label"] == "flood_water"), {})
     frac = float(flood_cls.get("pixel_fraction", 0.0))
@@ -1022,7 +1147,7 @@ def compare_satellite_scenes(
     if not pre or not post:
         raise HTTPException(status_code=404, detail="Both pre_scene_id and post_scene_id must exist.")
     try:
-        return compare_scenes_temporal(pre, post)
+        return compare_scenes_temporal(pre, post, auto_resample=bool(payload.get("auto_resample", False)))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1068,6 +1193,8 @@ def verify_checkpoint_integrity() -> dict:
 @router.post("/exposure/analyze")
 def run_exposure_analysis(payload: dict) -> dict:
     bbox = payload.get("bbox", [])
+    flood_geometry = payload.get("geometry")
+    india_layer = payload.get("india_layer")
     rel_name = payload.get("exposure_dataset_name") or payload.get("exposure_geojson_path")
     exp_path: Path | None = None
     if rel_name:
@@ -1076,7 +1203,31 @@ def run_exposure_analysis(payload: dict) -> dict:
         if base_dir not in candidate.parents and candidate != base_dir:
             raise HTTPException(status_code=400, detail="Invalid exposure dataset path; must reside inside approved exposure directory.")
         exp_path = candidate
-    return analyze_exposure(bbox, exp_path)
+    elif india_layer in {"india_settlements", "india_districts", "india_rivers", "india_osm_critical_infra"}:
+        exp_path = (settings.india_gis_dir / f"{india_layer}.geojson").resolve()
+    return analyze_exposure(bbox, exp_path, flood_geometry=flood_geometry)
+
+
+@router.get("/geospatial/india/states")
+def get_india_states() -> dict:
+    from backend.app.services.geospatial.india_gis_service import get_india_gis_manifest, list_india_states
+
+    items = list_india_states()
+    return {"items": items, "total": len(items), "provenance": get_india_gis_manifest()}
+
+
+@router.post("/geospatial/india/context")
+def get_india_spatial_context(payload: dict) -> dict:
+    from backend.app.services.geospatial.india_gis_service import query_india_spatial_context
+
+    return query_india_spatial_context(
+        latitude=payload.get("latitude"),
+        longitude=payload.get("longitude"),
+        bbox=payload.get("bbox"),
+        geojson_geometry=payload.get("geometry"),
+        river_buffer_km=float(payload.get("river_buffer_km", 35.0)),
+        settlement_buffer_km=float(payload.get("settlement_buffer_km", 35.0)),
+    )
 
 
 @router.get("/satellite/products/{product_id}/image")
@@ -1319,8 +1470,31 @@ def _serialize_analysis(a: CVAnalysis, reviews: list[CVReview]) -> dict:
     }
 
 
+def _serialize_claim(c: ClaimRecord) -> dict:
+    return {
+        "id": c.id,
+        "claim_id": c.claim_code,
+        "incident_id": c.incident_id,
+        "assessment_id": c.assessment_id,
+        "claim_text": c.claim_text,
+        "claim_category": c.claim_category,
+        "source_references": c.source_references_json,
+        "source_timestamps": c.source_timestamps_json,
+        "geographic_reference": c.geographic_reference,
+        "evidence_type": c.evidence_type,
+        "verification_status": c.verification_status,
+        "uncertainty_note": c.uncertainty_note,
+        "reviewer_decision": c.reviewer_decision,
+        "reviewer_notes": c.reviewer_notes,
+        "reviewed_by": c.reviewed_by,
+        "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
+        "created_at": c.created_at.isoformat(),
+    }
+
+
 def _serialize_assessment(db: Session, a: Assessment) -> dict:
     events = db.query(AgentEvent).filter_by(assessment_id=a.id).order_by(AgentEvent.created_at.asc()).all()
+    claims = db.query(ClaimRecord).filter_by(assessment_id=a.id).order_by(ClaimRecord.created_at.asc()).all()
     return {
         "id": a.id,
         "incident_id": a.incident_id,
@@ -1331,6 +1505,7 @@ def _serialize_assessment(db: Session, a: Assessment) -> dict:
         "review_notes": a.review_notes,
         "result": a.result_json,
         "validation": a.validation_json,
+        "claims": [_serialize_claim(c) for c in claims],
         "events": [
             {
                 "id": e.id,

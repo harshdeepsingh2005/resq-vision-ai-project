@@ -11,9 +11,12 @@ import pytest
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import create_engine
 
+import backend.app.db.session as db_session
+import backend.app.main as app_main
 from backend.app.core.config import settings
-from backend.app.db.session import Base, engine
+from backend.app.db.session import Base, SessionLocal, engine
 from backend.app.main import app
 from backend.app.models.entities import SatelliteScene
 from backend.app.services.geospatial.geo_service import bbox_intersects, parse_geojson_summary
@@ -32,15 +35,27 @@ from ml.src.models.unet import UNet
 
 
 @pytest.fixture(autouse=True)
-def isolated_runtime(tmp_path: Path):
+def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings.upload_dir = tmp_path / "uploads"
     settings.overlay_dir = tmp_path / "overlays"
     settings.report_dir = tmp_path / "reports"
     settings.exposure_dir = tmp_path / "exposure"
     settings.ensure_runtime_dirs()
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
-    yield
+
+    test_engine = create_engine(
+        f"sqlite:///{tmp_path / 'test_resq.db'}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    monkeypatch.setattr(db_session, "engine", test_engine)
+    monkeypatch.setattr(app_main, "engine", test_engine)
+    SessionLocal.configure(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    try:
+        yield
+    finally:
+        SessionLocal.configure(bind=engine)
+        test_engine.dispose()
 
 
 def _make_png_bytes(width: int = 64, height: int = 64) -> bytes:
@@ -116,7 +131,7 @@ def test_end_to_end_workstation_8_agents_and_exports():
         ds_res = client.get("/api/v1/datasets")
         assert ds_res.status_code == 200
         ds_ids = {d["id"] for d in ds_res.json()["items"]}
-        assert ds_ids == {"sen1floods11", "floodnet", "landslide4sense"}
+        assert ds_ids == {"sen1floods11", "sen1floods11_india_holdout", "floodnet", "landslide4sense"}
 
         # Upload GeoJSON layer & register resource
         geo_res = client.post(
@@ -176,7 +191,7 @@ def test_end_to_end_workstation_8_agents_and_exports():
             json={"review_status": "confirmed", "notes": "Water mask verified."},
         ).status_code == 201
 
-        # Run 8-agent workflow
+        # Run 5-agent evidence-grounded workflow
         assess_res = client.post(
             f"/api/v1/incidents/{incident_id}/assessments",
             json={"analysis_ids": [analysis_id], "include_guidance": True, "include_geospatial": True},
@@ -184,9 +199,10 @@ def test_end_to_end_workstation_8_agents_and_exports():
         assert assess_res.status_code == 201
         assess_data = assess_res.json()
         node_names = [e["node_name"] for e in assess_data["events"]]
-        assert len(node_names) == 8
-        assert "vision_interpretation_agent" in node_names
+        assert len(node_names) == 5
+        assert "evidence_extraction_agent" in node_names
         assert "impact_assessment_agent" in node_names
+        assert "evidence_verification_agent" in node_names
         assert assess_data["validation"]["schema_valid"] is True
         assert assess_data["validation"]["safety_errors"] == []
 

@@ -182,12 +182,17 @@ def summarize_geospatial_context(
         if bbox_intersects(point_bbox, bbox):
             intersecting.append({"layer_id": layer["id"], "name": layer["name"], "crs": layer.get("crs", "EPSG:4326")})
 
+    from backend.app.services.geospatial.india_gis_service import query_india_spatial_context
+
+    india_context = query_india_spatial_context(latitude=latitude, longitude=longitude)
+
     return {
         "status": "completed",
         "crs": "EPSG:4326",
         "incident_point": {"latitude": latitude, "longitude": longitude},
         "distances_km": sorted(distances, key=lambda d: d["straight_line_km"]),
         "intersecting_layers": intersecting,
+        "india_context": india_context,
         "limitations": [
             "Straight-line WGS84 distances do not account for flooded roads, bridge damage, or terrain."
         ],

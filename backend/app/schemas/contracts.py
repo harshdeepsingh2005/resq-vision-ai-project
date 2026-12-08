@@ -20,6 +20,28 @@ ProvenanceType = Literal[
 ]
 ReviewDecision = Literal["confirmed", "incorrect", "uncertain"]
 AssessmentReviewDecision = Literal["approved", "edited", "rejected"]
+ClaimVerificationStatus = Literal["VERIFIED", "INFERRED", "CONFLICTING", "UNVERIFIED", "UNKNOWN"]
+ClaimReviewerDecision = Literal["pending", "approved", "edited", "rejected"]
+ClaimCategory = Literal[
+    "flood_extent",
+    "hydrology",
+    "administrative_context",
+    "exposure",
+    "infrastructure",
+    "incident_narrative",
+    "uncertainty",
+    "guidance",
+]
+ClaimEvidenceType = Literal[
+    "sar_segmentation",
+    "gis_intersection",
+    "rag_guidance",
+    "incident_report",
+    "temporal_change",
+    "derived",
+    "none",
+]
+InvestigationArm = Literal["arm_a_llm", "arm_b_llm_rag", "arm_c_multi_agent"]
 
 
 class LocationPayload(BaseModel):
@@ -54,10 +76,12 @@ class CVReviewCreate(BaseModel):
 
 class AssessmentCreate(BaseModel):
     analysis_ids: list[str] = Field(default_factory=list)
+    scene_ids: list[str] = Field(default_factory=list)
     include_guidance: bool = True
     include_geospatial: bool = True
     include_resource_planning: bool = True
     output_language: str = "en"
+    arm: InvestigationArm = "arm_c_multi_agent"
 
 
 class AssessmentReviewCreate(BaseModel):
@@ -73,10 +97,32 @@ class EvidenceItem(BaseModel):
     confidence_note: str
 
 
+class ClaimContract(BaseModel):
+    """Canonical claim-level verification and uncertainty structure (ResQ India Section 7)."""
+
+    claim_id: str
+    claim_text: str
+    claim_category: ClaimCategory
+    source_references: list[str] = Field(default_factory=list)
+    source_timestamps: list[str] = Field(default_factory=list)
+    geographic_reference: str | None = None
+    evidence_type: ClaimEvidenceType = "none"
+    verification_status: ClaimVerificationStatus = "UNVERIFIED"
+    uncertainty_note: str = ""
+    reviewer_decision: ClaimReviewerDecision = "pending"
+
+
+class ClaimReviewCreate(BaseModel):
+    decision: ClaimReviewerDecision
+    notes: str = Field(default="", max_length=2000)
+    edited_claim_text: str | None = Field(default=None, max_length=2000)
+
+
 class AssessmentOutputContract(BaseModel):
     summary: str
     hazard_type: HazardType
     evidence_items: list[EvidenceItem]
+    claims: list[ClaimContract] = Field(default_factory=list)
     uncertainties: list[str]
     conflicts: list[str]
     missing_information: list[str]

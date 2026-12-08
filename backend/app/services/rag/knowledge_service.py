@@ -1,4 +1,4 @@
-"""Local knowledge ingestion (Markdown + PDF), Ollama vector embeddings, and TF-IDF hybrid retrieval."""
+"""Local knowledge ingestion (Markdown + PDF), pgvector/Ollama vector embeddings, TF-IDF hybrid retrieval, and retrieval eval."""
 
 from __future__ import annotations
 
@@ -50,17 +50,25 @@ def try_ollama_embedding(text: str) -> list[float] | None:
     return None
 
 
-def _extract_pdf_text(pdf_path: Path) -> str:
-    """Extract text from PDF using pypdf if installed, or basic literal string scan."""
+def _extract_pdf_sections(pdf_path: Path) -> list[tuple[str, str]]:
+    """Extract per-page sections from PDF using pypdf when installed."""
     try:
-        import pypdf  # type: ignore
+        import pypdf
 
         reader = pypdf.PdfReader(str(pdf_path))
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        sections: list[tuple[str, str]] = []
+        for idx, page in enumerate(reader.pages):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                sections.append((f"Page {idx + 1}", txt))
+        if sections:
+            return sections
     except Exception:
-        raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
-        matches = re.findall(r"\(([^()]{4,200})\)\s*Tj", raw)
-        return "\n".join(matches)
+        pass
+    raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
+    matches = re.findall(r"\(([^()]{4,200})\)\s*Tj", raw)
+    joined = "\n".join(matches)
+    return [("PDF Extract", joined[i : i + 800]) for i in range(0, len(joined), 800) if joined[i : i + 800].strip()]
 
 
 def _chunk_markdown_by_section(markdown: str) -> list[tuple[str, str]]:
@@ -118,17 +126,20 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
                 db.flush()
             else:
                 source = existing
+                source.title = row["title"].strip()
+                source.region = row.get("region", "Global").strip()
+                source.is_active = is_active
 
             doc_path = base / row["filename"].strip()
             if doc_path.exists() and db.query(KnowledgeChunk).filter_by(source_id=source_id).count() == 0:
                 if doc_path.suffix.lower() == ".pdf":
-                    text = _extract_pdf_text(doc_path)
-                    sections = [("PDF Extract", text[i : i + 800]) for i in range(0, len(text), 800) if text[i : i + 800].strip()]
+                    sections = _extract_pdf_sections(doc_path)
                 else:
                     sections = _chunk_markdown_by_section(doc_path.read_text(encoding="utf-8"))
 
                 for idx, (section, content) in enumerate(sections):
                     emb = try_ollama_embedding(f"{section}\n{content}") or []
+                    vec_768 = emb if len(emb) == 768 else None
                     chunk = KnowledgeChunk(
                         id=f"{source_id}::chunk-{idx}",
                         source_id=source_id,
@@ -136,10 +147,12 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
                         section=section,
                         content=content,
                         embedding_json=emb,
+                        embedding_vector=vec_768,
                         metadata_json={
                             "hazard_type": source.hazard_type,
                             "region": source.region,
                             "embedding_model": settings.ollama_embed_model if emb else None,
+                            "filename": row["filename"].strip(),
                         },
                     )
                     db.add(chunk)
@@ -150,13 +163,15 @@ def sync_knowledge_corpus(db: Session, knowledge_dir: Path | None = None) -> int
 
 
 def get_rag_status(db: Session) -> dict[str, Any]:
-    """Report actual persisted embedding coverage and vector retrieval readiness."""
+    """Report actual persisted embedding coverage and vector/pgvector retrieval readiness."""
     chunks = db.query(KnowledgeChunk).all()
-    embedded = sum(1 for c in chunks if c.embedding_json and len(c.embedding_json) > 0)
+    embedded = sum(1 for c in chunks if (c.embedding_json and len(c.embedding_json) > 0) or c.embedding_vector is not None)
+    dialect = db.bind.dialect.name if db.bind is not None else "unknown"
     return {
         "total_chunks": len(chunks),
         "embedded_chunks": embedded,
         "vector_retrieval_available": embedded > 0,
+        "pgvector_active": dialect == "postgresql",
         "lexical_retrieval_available": len(chunks) > 0,
         "embedding_model": settings.ollama_embed_model,
     }
@@ -166,9 +181,10 @@ def search_guidance(
     db: Session,
     query: str,
     hazard_type: str | None = None,
+    region: str | None = None,
     top_k: int = 4,
 ) -> list[dict[str, Any]]:
-    """Retrieve active guidance passages using local Ollama vector similarity + TF-IDF fallback."""
+    """Retrieve active guidance passages using pgvector/Ollama similarity + TF-IDF fallback."""
     q_tokens = _tokenize(query)
     if not q_tokens:
         return []
@@ -186,7 +202,23 @@ def search_guidance(
         return []
 
     q_emb = try_ollama_embedding(query)
-    doc_tokens = [_tokenize(f"{chunk.section} {chunk.content}") for chunk, _ in rows]
+    pg_vec_scores: dict[str, float] = {}
+    dialect = db.bind.dialect.name if db.bind is not None else "sqlite"
+    if dialect == "postgresql" and q_emb is not None and len(q_emb) == 768:
+        try:
+            vec_rows = (
+                db.query(
+                    KnowledgeChunk.id,
+                    (1.0 - KnowledgeChunk.embedding_vector.cosine_distance(q_emb)).label("sim"),
+                )
+                .filter(KnowledgeChunk.embedding_vector.isnot(None))
+                .all()
+            )
+            pg_vec_scores = {r.id: float(r.sim) for r in vec_rows}
+        except Exception:
+            pg_vec_scores = {}
+
+    doc_tokens = [_tokenize(f"{source.title} {chunk.section} {chunk.content}") for chunk, source in rows]
     num_docs = len(doc_tokens)
     df: Counter[str] = Counter()
     for tokens in doc_tokens:
@@ -218,10 +250,17 @@ def search_guidance(
         method = "tfidf"
         final_score = tfidf_score
 
-        if q_emb is not None and chunk.embedding_json:
+        if chunk.id in pg_vec_scores:
+            vec_score = pg_vec_scores[chunk.id]
+            final_score = 0.65 * vec_score + 0.35 * tfidf_score
+            method = "hybrid_pgvector_tfidf"
+        elif q_emb is not None and chunk.embedding_json:
             vec_score = _cosine(q_emb, chunk.embedding_json)
             final_score = 0.65 * vec_score + 0.35 * tfidf_score
             method = "hybrid_ollama_tfidf"
+
+        if region and source.region.lower() == region.lower():
+            final_score *= 1.1
 
         if final_score > 0.0:
             scored.append((final_score, method, chunk, source))
@@ -234,6 +273,7 @@ def search_guidance(
             "title": source.title,
             "publisher": source.publisher,
             "published_at": source.published_at,
+            "region": source.region,
             "url": source.source_url,
             "section": chunk.section,
             "text": chunk.content,
@@ -242,3 +282,53 @@ def search_guidance(
         }
         for score, method, chunk, source in scored[:top_k]
     ]
+
+
+def evaluate_retrieval(
+    db: Session,
+    benchmark_queries: list[dict[str, Any]],
+    top_k: int = 5,
+) -> dict[str, Any]:
+    """Compute Recall@1, Recall@3, Recall@k, and MRR over gold-labeled query-source pairs."""
+    if not benchmark_queries:
+        return {"query_count": 0, "recall_at_1": 0.0, "recall_at_3": 0.0, f"recall_at_{top_k}": 0.0, "mrr": 0.0, "details": []}
+
+    hits_1 = 0
+    hits_3 = 0
+    hits_k = 0
+    rr_sum = 0.0
+    details: list[dict[str, Any]] = []
+
+    for item in benchmark_queries:
+        query = str(item["query"])
+        expected_sources = set(item["expected_source_ids"])
+        region = item.get("region")
+        results = search_guidance(db, query, hazard_type="flood", region=region, top_k=top_k)
+        returned_sources = [r["source_id"] for r in results]
+
+        rank = next((idx + 1 for idx, sid in enumerate(returned_sources) if sid in expected_sources), None)
+        if rank is not None:
+            rr_sum += 1.0 / rank
+            if rank == 1:
+                hits_1 += 1
+            if rank <= 3:
+                hits_3 += 1
+            if rank <= top_k:
+                hits_k += 1
+
+        details.append({
+            "query": query,
+            "expected_source_ids": sorted(expected_sources),
+            "returned_source_ids": returned_sources,
+            "first_relevant_rank": rank,
+        })
+
+    n = len(benchmark_queries)
+    return {
+        "query_count": n,
+        "recall_at_1": round(hits_1 / n, 4),
+        "recall_at_3": round(hits_3 / n, 4),
+        f"recall_at_{top_k}": round(hits_k / n, 4),
+        "mrr": round(rr_sum / n, 4),
+        "details": details,
+    }

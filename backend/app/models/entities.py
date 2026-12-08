@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
@@ -197,6 +198,10 @@ class KnowledgeChunk(Base):
     section: Mapped[str] = mapped_column(String(255), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding_json: Mapped[list] = mapped_column(JSON, default=list)
+    embedding_vector: Mapped[list | None] = mapped_column(
+        JSON().with_variant(Vector(768), "postgresql"),
+        nullable=True,
+    )
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -382,4 +387,46 @@ class MapExport(Base):
     export_format: Mapped[str] = mapped_column(String(32), default="geojson")
     bbox_json: Mapped[list] = mapped_column(JSON, default=list)
     storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClaimRecord(Base):
+    """Persisted claim-level verification record for every assessment finding."""
+
+    __tablename__ = "claim_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    incident_id: Mapped[str] = mapped_column(String(36), ForeignKey("incidents.id"), index=True, nullable=False)
+    assessment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assessments.id"), index=True, nullable=False)
+    claim_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_category: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_references_json: Mapped[list] = mapped_column(JSON, default=list)
+    source_timestamps_json: Mapped[list] = mapped_column(JSON, default=list)
+    geographic_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    evidence_type: Mapped[str] = mapped_column(String(64), default="none", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(24), default="UNVERIFIED", nullable=False)
+    uncertainty_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reviewer_decision: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    reviewer_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ResearchRunRecord(Base):
+    """Reproducible experimental run record for Arm A/B/C and ablation benchmarks."""
+
+    __tablename__ = "research_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    benchmark_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    arm_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    ablation_flags_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    incident_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("incidents.id"), nullable=True)
+    model_name: Mapped[str] = mapped_column(String(120), default="deterministic_fallback", nullable=False)
+    metrics_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    claims_json: Mapped[list] = mapped_column(JSON, default=list)
+    token_stats_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

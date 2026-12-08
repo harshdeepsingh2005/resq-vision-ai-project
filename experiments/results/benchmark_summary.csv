@@ -1,0 +1,8 @@
+config_id,arm,cases_evaluated,avg_claims_per_case,verified_claims_total,verified_claim_rate,unverified_or_unknown_total,spatial_consistency_rate,seeded_conflict_caught,avg_rag_passages,avg_latency_ms
+arm_a_llm,arm_a_llm,3,1.0,0,0.0,3,0.0,False,0.0,10447.0
+arm_b_llm_rag,arm_b_llm_rag,3,1.0,0,0.0,3,0.0,False,3.0,8033.0
+arm_c_multi_agent,arm_c_multi_agent,3,8.33,12,0.48,8,1.0,True,3.0,14454.67
+ablation_wo_rag,arm_c_multi_agent,3,5.33,3,0.188,8,1.0,True,0.0,9883.0
+ablation_wo_geospatial,arm_c_multi_agent,3,6.33,9,0.474,9,0.0,False,3.0,13070.33
+ablation_wo_verifier,arm_c_multi_agent,3,8.33,12,0.48,9,1.0,False,3.0,12206.33
+ablation_single_agent,arm_c_multi_agent,3,1.0,0,0.0,2,1.0,True,3.0,7279.67

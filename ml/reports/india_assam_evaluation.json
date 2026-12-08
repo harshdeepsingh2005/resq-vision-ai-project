@@ -1,0 +1,63 @@
+{
+  "region": "Assam, India (Brahmaputra Basin, 2016-08-12)",
+  "checkpoint_path": "ml/checkpoints/unet_flood_baseline.pt",
+  "weights_digest": "284e0a212a79e215",
+  "device": "cpu",
+  "mps_available": false,
+  "image_size": 256,
+  "disclosure": "The baseline checkpoint was trained on Sen1Floods11 canonical flood_train_data.csv (which contains 40 India chips). Accordingly, both all 68 local Assam chips and the strictly unseen 28 Assam val/test chips are reported separately.",
+  "india_all_68_chips": {
+    "sample_count": 68,
+    "duration_ms": 30109,
+    "class_0_iou": 0.9258,
+    "class_0_dice": 0.9615,
+    "class_0_precision": 0.9478,
+    "class_0_recall": 0.9756,
+    "class_0_f1": 0.9615,
+    "class_1_iou": 0.529,
+    "class_1_dice": 0.6919,
+    "class_1_precision": 0.7823,
+    "class_1_recall": 0.6203,
+    "class_1_f1": 0.6919,
+    "confusion_matrix": [
+      [
+        3200328,
+        80137
+      ],
+      [
+        176287,
+        287967
+      ]
+    ],
+    "mean_iou": 0.7274,
+    "mean_dice": 0.8267,
+    "mean_f1": 0.8267
+  },
+  "india_unseen_28_chips": {
+    "sample_count": 28,
+    "duration_ms": 11403,
+    "class_0_iou": 0.9209,
+    "class_0_dice": 0.9588,
+    "class_0_precision": 0.9526,
+    "class_0_recall": 0.9651,
+    "class_0_f1": 0.9588,
+    "class_1_iou": 0.6792,
+    "class_1_dice": 0.809,
+    "class_1_precision": 0.8343,
+    "class_1_recall": 0.7852,
+    "class_1_f1": 0.809,
+    "confusion_matrix": [
+      [
+        1219064,
+        44038
+      ],
+      [
+        60651,
+        221685
+      ]
+    ],
+    "mean_iou": 0.8001,
+    "mean_dice": 0.8839,
+    "mean_f1": 0.8839
+  }
+}

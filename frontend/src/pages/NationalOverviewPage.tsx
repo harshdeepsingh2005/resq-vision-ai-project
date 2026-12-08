@@ -1,0 +1,287 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { GeospatialMap, type RasterOverlayItem } from "../components/GeospatialMap";
+import { ProvenanceBadge } from "../components/ProvenanceBadge";
+import { EmptyState, KpiCard } from "../components/ui";
+import { api, type Incident, type IndiaMlEvaluation, type IndiaStateItem, type SatelliteScene, type SystemStatus } from "../services/api";
+
+interface Props {
+  theme: "dark" | "light";
+  status: SystemStatus | null;
+  incidents: Incident[];
+  scenes: SatelliteScene[];
+  selectedIncidentId: string | null;
+  selectedSceneId: string | null;
+  rasterLayers: RasterOverlayItem[];
+  onToggleRasterLayer: (id: string) => void;
+  onChangeRasterOpacity: (id: string, opacity: number) => void;
+  onSelectIncident: (id: string) => void;
+  onSelectScene: (id: string) => void;
+  onCreateAssamSample: () => Promise<void>;
+  onOpenIncidentIntel: () => void;
+}
+
+export const NationalOverviewPage: React.FC<Props> = ({
+  theme,
+  status,
+  incidents,
+  scenes,
+  selectedIncidentId,
+  selectedSceneId,
+  rasterLayers,
+  onToggleRasterLayer,
+  onChangeRasterOpacity,
+  onSelectIncident,
+  onSelectScene,
+  onCreateAssamSample,
+  onOpenIncidentIntel,
+}) => {
+  const [states, setStates] = useState<IndiaStateItem[]>([]);
+  const [stateSearch, setStateSearch] = useState("");
+  const [focusBbox, setFocusBbox] = useState<number[] | null>(null);
+  const [regionFilter, setRegionFilter] = useState<"all" | "india">("india");
+  const [indiaEval, setIndiaEval] = useState<IndiaMlEvaluation | null>(null);
+  const [creatingSample, setCreatingSample] = useState(false);
+
+  useEffect(() => {
+    api.getIndiaStates().then((r) => setStates(r.items)).catch(() => {});
+    api.getIndiaMlEvaluation().then(setIndiaEval).catch(() => {});
+  }, []);
+
+  const indiaScenes = useMemo(
+    () => scenes.filter((s) => s.id.toLowerCase().includes("india") || String(s.metadata?.location || "").toLowerCase().includes("india")),
+    [scenes]
+  );
+
+  const visibleScenes = regionFilter === "india" && indiaScenes.length > 0 ? indiaScenes : scenes;
+
+  const filteredStates = useMemo(() => {
+    const q = stateSearch.trim().toLowerCase();
+    if (!q) return states;
+    return states.filter((s) => s.name.toLowerCase().includes(q) || s.iso.toLowerCase().includes(q));
+  }, [states, stateSearch]);
+
+  const unseenDice = indiaEval?.available && indiaEval.india_unseen_28_chips
+    ? Number((indiaEval.india_unseen_28_chips as Record<string, unknown>).class_1_dice ?? 0).toFixed(3)
+    : "n/a";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="kpi-strip">
+        <KpiCard
+          label="Active Incidents"
+          value={incidents.length}
+          sublabel={`${incidents.filter((i) => i.status === "open").length} open for review`}
+          tone="cyan"
+        />
+        <KpiCard
+          label="Sentinel-1 SAR Scenes"
+          value={scenes.length}
+          sublabel={`${indiaScenes.length} Assam India chips`}
+          tone="cyan"
+        />
+        <KpiCard
+          label="U-Net Flood Model"
+          value={status?.cv_model?.weights_loaded ? `Dice ${unseenDice}` : "Untrained"}
+          sublabel={status?.cv_model?.weights_digest ? `sha256:${status.cv_model.weights_digest.slice(0, 10)}` : "no weights"}
+          tone={status?.cv_model?.weights_loaded ? "success" : "warning"}
+        />
+        <KpiCard
+          label="LLM Reasoning Engine"
+          value={status?.ollama?.reachable ? status.ollama.configured_chat_model.split(":")[0] : "Offline Fallback"}
+          sublabel={status?.ollama?.reachable ? "Local Ollama ready" : "Deterministic grounded path"}
+          tone={status?.ollama?.reachable ? "success" : "warning"}
+        />
+        <KpiCard
+          label="Offline Environment"
+          value={status?.offline_mode ? "Air-Gapped" : "Local"}
+          sublabel={`${status?.hardware?.cpu_count ?? "--"} CPU · ${status?.hardware?.disk_free_gb ?? "--"} GB free`}
+          tone="muted"
+        />
+      </div>
+
+      <div className="split-pane" style={{ gridTemplateColumns: "minmax(0, 1.65fr) 360px", gap: 14, alignItems: "start" }}>
+        <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <h2 className="section-title" style={{ margin: 0 }}>
+                Pan-India Geospatial Command Overview
+              </h2>
+              <span className="mono" style={{ fontSize: 11, color: "var(--color-ink-secondary)" }}>
+                36 Indian States/UTs · 735 Districts · Sentinel-1 C-band SAR (Assam holdout validated)
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`btn ${regionFilter === "india" ? "btn-primary" : "btn-secondary"}`}
+                style={{ height: 28 }}
+                onClick={() => setRegionFilter("india")}
+              >
+                India Scenes ({indiaScenes.length})
+              </button>
+              <button
+                type="button"
+                className={`btn ${regionFilter === "all" ? "btn-primary" : "btn-secondary"}`}
+                style={{ height: 28 }}
+                onClick={() => setRegionFilter("all")}
+              >
+                All Indexed ({scenes.length})
+              </button>
+              {focusBbox && (
+                <button type="button" className="btn btn-secondary" style={{ height: 28 }} onClick={() => setFocusBbox(null)}>
+                  Reset India View
+                </button>
+              )}
+            </div>
+          </div>
+
+          <GeospatialMap
+            theme={theme}
+            incidents={incidents}
+            scenes={visibleScenes}
+            selectedIncidentId={selectedIncidentId}
+            selectedSceneId={selectedSceneId}
+            rasterLayers={rasterLayers}
+            onToggleRasterLayer={onToggleRasterLayer}
+            onChangeRasterOpacity={onChangeRasterOpacity}
+            onSelectIncident={onSelectIncident}
+            onSelectScene={onSelectScene}
+            focusBbox={focusBbox}
+            height={470}
+          />
+
+          <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 }}>
+            {visibleScenes.slice(0, 18).map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                className={`btn ${selectedSceneId === sc.id ? "btn-primary" : "btn-secondary"}`}
+                style={{ height: 28, whiteSpace: "nowrap", fontSize: 11 }}
+                onClick={() => {
+                  setFocusBbox(null);
+                  onSelectScene(sc.id);
+                }}
+              >
+                <span className="mono">{sc.id}</span> · {sc.acquisition_at.slice(0, 10)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <h3 className="section-title" style={{ margin: 0 }}>Incidents</h3>
+              <button
+                type="button"
+                className="btn btn-incident"
+                style={{ height: 28, fontSize: 11 }}
+                disabled={creatingSample}
+                onClick={async () => {
+                  setCreatingSample(true);
+                  try {
+                    await onCreateAssamSample();
+                  } finally {
+                    setCreatingSample(false);
+                  }
+                }}
+              >
+                {creatingSample ? "Creating..." : "+ Assam Flood Sample"}
+              </button>
+            </div>
+            {incidents.length === 0 ? (
+              <EmptyState
+                title="No Incidents Logged"
+                description="Create an incident or load the Assam (Nagaon / Kaziranga corridor) sample to trace evidence across SAR, India GIS, and claim verification."
+              />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 200, overflowY: "auto" }}>
+                {incidents.map((inc) => (
+                  <button
+                    key={inc.id}
+                    type="button"
+                    onClick={() => {
+                      setFocusBbox(null);
+                      onSelectIncident(inc.id);
+                    }}
+                    style={{
+                      textAlign: "left",
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: `1px solid ${inc.id === selectedIncidentId ? "var(--color-cyan)" : "var(--color-border)"}`,
+                      background: inc.id === selectedIncidentId ? "var(--color-cyan-tint)" : "var(--color-surface-secondary)",
+                      cursor: "pointer",
+                      color: "var(--color-ink-primary)",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                      <strong style={{ fontSize: 12.5 }}>{inc.title}</strong>
+                      <ProvenanceBadge value={inc.status} />
+                    </div>
+                    <div className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-secondary)", marginTop: 2 }}>
+                      {inc.location.label} · {inc.location.latitude?.toFixed(3) ?? "n/a"}, {inc.location.longitude?.toFixed(3) ?? "n/a"}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {selectedIncidentId && (
+              <button type="button" className="btn btn-primary" onClick={onOpenIncidentIntel}>
+                Open Selected in Incident Intelligence →
+              </button>
+            )}
+          </div>
+
+          <div className="survey-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 className="section-title" style={{ margin: 0 }}>Indian States & UTs ({states.length})</h3>
+              <span className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>Click to focus</span>
+            </div>
+            <input
+              className="input-field"
+              placeholder="Filter Assam, Bihar, Punjab, Kerala..."
+              value={stateSearch}
+              onChange={(e) => setStateSearch(e.target.value)}
+            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 195, overflowY: "auto" }}>
+              {filteredStates.map((st) => (
+                <button
+                  key={st.shape_id || st.name}
+                  type="button"
+                  onClick={() => setFocusBbox(st.bbox)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    padding: "6px 8px",
+                    borderRadius: 4,
+                    border: "1px solid var(--color-border)",
+                    background: "var(--color-surface-secondary)",
+                    color: "var(--color-ink-primary)",
+                    cursor: "pointer",
+                    fontSize: 12,
+                  }}
+                >
+                  <span>{st.name}</span>
+                  <span className="mono" style={{ fontSize: 10.5, color: "var(--color-ink-muted)" }}>{st.iso || "IN"}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="survey-panel" style={{ fontSize: 11.5, color: "var(--color-ink-secondary)" }}>
+            <strong style={{ color: "var(--color-ink-primary)", display: "block", marginBottom: 4 }}>
+              Data & Model Honesty Disclosure
+            </strong>
+            <ul style={{ margin: 0, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 3 }}>
+              <li>Real local Sentinel-1 SAR GeoTIFFs indexed: {indiaScenes.length} Assam chips + global Sen1Floods11 subset.</li>
+              <li>Unavailable locally (~18 GiB disk cap): Sentinel-2 optical S2Hand, FloodNet, Landslide4Sense, and live IMD/CWC telemetry.</li>
+              <li>Unverified telemetry (flood depth, casualties, passability) is labeled <span className="mono">UNKNOWN</span>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

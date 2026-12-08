@@ -55,13 +55,22 @@ class FloodSegmentationPredictor:
         analysis_id: str,
         incident_id: str,
         media_id: str,
+        transparent_only: bool = False,
     ) -> dict[str, Any]:
         """Run segmentation on an image file, write overlay PNG, and return typed contract."""
         t0 = time.perf_counter()
-        with Image.open(image_path) as img:
-            orig_w, orig_h = img.size
-            base_rgba = img.convert("RGBA")
-        modality = "sar_dual_pol" if image_path.suffix.lower() in {".tif", ".tiff"} else self.modality
+        is_tiff = image_path.suffix.lower() in {".tif", ".tiff"}
+        if is_tiff:
+            import tifffile
+
+            arr = tifffile.imread(str(image_path))
+            orig_h, orig_w = (arr.shape[1], arr.shape[2]) if (arr.ndim == 3 and arr.shape[0] <= 16) else (arr.shape[0], arr.shape[1])
+            base_rgba = None
+        else:
+            with Image.open(image_path) as img:
+                orig_w, orig_h = img.size
+                base_rgba = img.convert("RGBA") if not transparent_only else None
+        modality = "sar_dual_pol" if is_tiff else self.modality
         tensor = load_image_tensor(image_path, image_size=self.image_size, modality=modality).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
@@ -77,12 +86,14 @@ class FloodSegmentationPredictor:
         flood_fraction = float(np.mean(flood_mask))
         mean_flood_score = float(np.mean(prob_arr[flood_mask])) if np.any(flood_mask) else 0.0
 
-        # Electric Cyan (#06B6D4) translucent flood-water mask overlay
+        # Electric Cyan (#06B6D4) translucent flood-water mask overlay (alpha=0 outside flood on GeoTIFFs)
         overlay_rgba = np.zeros((orig_h, orig_w, 4), dtype=np.uint8)
-        overlay_rgba[flood_mask] = [6, 182, 212, 150]
-        overlay_img = Image.alpha_composite(
-            base_rgba,
-            Image.fromarray(overlay_rgba, mode="RGBA"),
+        overlay_rgba[flood_mask] = [6, 182, 212, 185]
+        overlay_layer = Image.fromarray(overlay_rgba, mode="RGBA")
+        overlay_img = (
+            Image.alpha_composite(base_rgba, overlay_layer)
+            if (base_rgba is not None and not transparent_only)
+            else overlay_layer
         )
         overlay_path.parent.mkdir(parents=True, exist_ok=True)
         overlay_img.save(overlay_path, format="PNG")
